@@ -1,6 +1,7 @@
-"""Response schemas for video ingestion and analysis jobs."""
+"""Response schemas for video ingestion and object-detection jobs."""
 from datetime import datetime
-from pydantic import BaseModel
+
+from pydantic import BaseModel, Field
 
 
 class VideoRead(BaseModel):
@@ -11,9 +12,41 @@ class VideoRead(BaseModel):
     created_at: datetime
 
 
+class ObjectDetectionRead(BaseModel):
+    frame_number: int
+    timestamp_seconds: float
+    class_id: int
+    class_name: str
+    confidence: float
+    x1: float
+    y1: float
+    x2: float
+    y2: float
+
+
+class AnalysisSummary(BaseModel):
+    frames_analyzed: int = 0
+    total_detections: int = 0
+    duration_seconds: float = 0.0
+    objects_by_class: dict[str, int] = Field(default_factory=dict)
+    model: str = "YOLO26n (COCO)"
+    sampling_interval_seconds: float = 1.0
+
+
 class AnalysisJobRead(BaseModel):
     id: str
     video_id: str
     status: str
     created_at: datetime
     message: str
+    progress: float = 0.0
+    processed_frames: int = 0
+    total_frames: int = 0
+    detection_count: int = 0
+    duration_seconds: float | None = None
+    model_name: str | None = None
+    summary: AnalysisSummary | None = None
+    detections: list[ObjectDetectionRead] = Field(default_factory=list)
+    detections_truncated: bool = False
+    preview_url: str | None = None
+    error: str | None = None
