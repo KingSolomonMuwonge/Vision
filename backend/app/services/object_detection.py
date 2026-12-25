@@ -74,6 +74,13 @@ def _ensure_model() -> Path:
     MODEL_PATH.parent.mkdir(parents=True, exist_ok=True)
     expected = MODEL_SHA256.strip().lower()
 
+    # Remove the retired YOLO26 cache so it does not consume the limited
+    # persistent Railway volume after the switch to the Apache-licensed model.
+    legacy_model = DATA_DIR / "models" / "yolo26n.onnx"
+    if legacy_model != MODEL_PATH:
+        legacy_model.unlink(missing_ok=True)
+        legacy_model.with_suffix(legacy_model.suffix + ".part").unlink(missing_ok=True)
+
     if MODEL_PATH.exists() and _sha256(MODEL_PATH).lower() == expected:
         return MODEL_PATH
 
