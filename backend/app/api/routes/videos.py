@@ -130,7 +130,15 @@ async def create_video_upload(payload: VideoUploadInit) -> VideoUploadSessionRea
         with get_connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
             reserved_bytes = connection.execute(
-                "SELECT COALESCE(SUM(size_bytes), 0) AS total FROM upload_sessions"
+                """SELECT COALESCE(SUM(
+                       session.size_bytes - COALESCE(
+                           (SELECT SUM(chunk.size_bytes)
+                            FROM upload_chunks AS chunk
+                            WHERE chunk.upload_id = session.id),
+                           0
+                       )
+                   ), 0) AS total
+                   FROM upload_sessions AS session"""
             ).fetchone()["total"]
             available_free_bytes = shutil.disk_usage(DATA_DIR).free
             required_free_bytes = (
@@ -261,9 +269,15 @@ def _finalize_upload(upload_id: str) -> VideoRead:
         chunk_path = upload_dir / f"{index}.chunk"
         expected_chunk_size = min(chunk_size, expected_total - index * chunk_size)
         if not chunk_path.is_file() or chunk_path.stat().st_size != expected_chunk_size:
+            # The chunk receipt exists, so this is not a normal incomplete
+            # upload; the session was damaged (for example, by a crash during
+            # assembly). Delete it instead of leaving an unfinishable session.
+            with get_connection() as connection:
+                connection.execute("DELETE FROM upload_sessions WHERE id = ?", (upload_id,))
+            shutil.rmtree(upload_dir, ignore_errors=True)
             raise HTTPException(
                 status_code=409,
-                detail=f"Upload chunk {index} is missing or has an invalid size",
+                detail=f"Upload chunk {index} is damaged. Start a new upload.",
             )
         chunk_paths.append(chunk_path)
 
