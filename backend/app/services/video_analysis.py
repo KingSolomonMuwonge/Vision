@@ -5,7 +5,8 @@ import json
 import logging
 import math
 import os
-import threading
+import sqlite3
+import time
 from collections import Counter
 from datetime import UTC, datetime
 from pathlib import Path
@@ -17,7 +18,6 @@ from app.services.database import DATA_DIR, get_connection
 from app.services.object_detection import detect_objects
 
 logger = logging.getLogger(__name__)
-_JOB_LOCK = threading.Lock()
 
 FRAME_INTERVAL_SECONDS = max(0.25, float(os.getenv("VISION_FRAME_INTERVAL_SECONDS", "1.0")))
 MAX_ANALYSIS_FRAMES = max(1, int(os.getenv("VISION_MAX_ANALYSIS_FRAMES", "120")))
@@ -32,11 +32,20 @@ def _set_job(job_id: str, **values: object) -> None:
     assignments = ", ".join(f"{column} = ?" for column in values)
     if not assignments:
         return
-    with get_connection() as connection:
-        connection.execute(
-            f"UPDATE analysis_jobs SET {assignments} WHERE id = ?",
-            (*values.values(), job_id),
-        )
+
+    query = f"UPDATE analysis_jobs SET {assignments} WHERE id = ?"
+    parameters = (*values.values(), job_id)
+
+    for attempt in range(5):
+        try:
+            with get_connection() as connection:
+                connection.execute(query, parameters)
+            return
+        except sqlite3.OperationalError as error:
+            message = str(error).lower()
+            if attempt == 4 or ("locked" not in message and "busy" not in message):
+                raise
+            time.sleep(0.2 * (attempt + 1))
 
 
 def _draw_preview(frame, detections: list[dict], destination: Path) -> None:
@@ -84,7 +93,7 @@ def _run_job(job_id: str) -> None:
         job_id,
         status="processing",
         progress=0.0,
-        message="Loading the object detection model...",
+        message="Loading the SSD MobileNet V2 object detector...",
         started_at=_now(),
         error=None,
     )
@@ -99,15 +108,22 @@ def _run_job(job_id: str) -> None:
         frame_count = int(capture.get(cv2.CAP_PROP_FRAME_COUNT) or 0)
         if not math.isfinite(fps) or fps <= 0:
             fps = 25.0
+
         duration_seconds = frame_count / fps if frame_count > 0 else None
         frame_stride = max(1, int(round(fps * FRAME_INTERVAL_SECONDS)))
 
         if frame_count > 0:
-            sampling_stride = max(frame_stride, int(math.ceil(frame_count / MAX_ANALYSIS_FRAMES)))
+            sampling_stride = max(
+                frame_stride,
+                int(math.ceil(frame_count / MAX_ANALYSIS_FRAMES)),
+            )
             frame_positions = list(range(0, frame_count, sampling_stride))[:MAX_ANALYSIS_FRAMES]
+            planned_frames = len(frame_positions)
+            actual_sampling_interval = sampling_stride / fps
         else:
             frame_positions = []
-        planned_frames = len(frame_positions) if frame_positions else MAX_ANALYSIS_FRAMES
+            planned_frames = MAX_ANALYSIS_FRAMES
+            actual_sampling_interval = frame_stride / fps
 
         _set_job(
             job_id,
@@ -120,22 +136,23 @@ def _run_job(job_id: str) -> None:
         total_detections = 0
         processed_frames = 0
         preview_path: Path | None = None
-        model_name = "YOLO26n (COCO)"
+        model_name = "SSD MobileNet V2 (COCO)"
 
         if frame_positions:
             frames_to_process = ((position, None) for position in frame_positions)
         else:
             def sequential_frames():
-                current = 0
-                yielded = 0
-                while yielded < MAX_ANALYSIS_FRAMES:
+                current_frame = 0
+                yielded_frames = 0
+                while yielded_frames < MAX_ANALYSIS_FRAMES:
                     ok, frame = capture.read()
                     if not ok:
                         break
-                    if current % frame_stride == 0:
-                        yield current, frame
-                        yielded += 1
-                    current += 1
+                    if current_frame % frame_stride == 0:
+                        yield current_frame, frame
+                        yielded_frames += 1
+                    current_frame += 1
+
             frames_to_process = sequential_frames()
 
         for frame_number, prefetched_frame in frames_to_process:
@@ -152,6 +169,7 @@ def _run_job(job_id: str) -> None:
             frame_height, frame_width = frame.shape[:2]
             timestamp_seconds = frame_number / fps
             rows = []
+
             for item in detections:
                 summary_counts[item["class_name"]] += 1
                 rows.append(
@@ -181,6 +199,7 @@ def _run_job(job_id: str) -> None:
                            VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                         rows,
                     )
+
                 if detections and preview_path is None:
                     preview_path = DATA_DIR / "analysis" / job_id / "preview.jpg"
                     _draw_preview(frame, detections, preview_path)
@@ -207,21 +226,39 @@ def _run_job(job_id: str) -> None:
         if processed_frames == 0:
             raise ValueError("No readable frames were found in the uploaded video.")
 
+        partial = frame_count > 0 and processed_frames < planned_frames
+        if frame_count <= 0:
+            planned_frames = processed_frames
+
         summary = {
             "frames_analyzed": processed_frames,
             "total_detections": total_detections,
             "duration_seconds": round(duration_seconds, 2) if duration_seconds is not None else 0.0,
             "objects_by_class": dict(summary_counts.most_common()),
             "model": model_name,
-            "sampling_interval_seconds": FRAME_INTERVAL_SECONDS,
+            "sampling_interval_seconds": round(actual_sampling_interval, 3),
+            "warning": (
+                f"Only {processed_frames} of {planned_frames} planned frames could be decoded."
+                if partial else None
+            ),
         }
-        final_message = (
-            f"Object detection finished: {total_detections} object observations "
-            f"across {processed_frames} sampled frames."
-        )
+
+        if partial:
+            final_status = "partial"
+            final_message = (
+                f"Partial detection: analysed {processed_frames} of {planned_frames} planned frames. "
+                "Some frames could not be decoded."
+            )
+        else:
+            final_status = "completed"
+            final_message = (
+                f"Object detection finished: {total_detections} object observations "
+                f"across {processed_frames} sampled frames."
+            )
+
         _set_job(
             job_id,
-            status="completed",
+            status=final_status,
             progress=100.0,
             processed_frames=processed_frames,
             total_frames=planned_frames,
@@ -232,22 +269,28 @@ def _run_job(job_id: str) -> None:
             error=None,
             completed_at=_now(),
         )
-        logger.info("Analysis job %s completed: %s", job_id, final_message)
+        logger.info("Analysis job %s %s: %s", job_id, final_status, final_message)
     finally:
         capture.release()
 
 
 def process_analysis_job(job_id: str) -> None:
-    """Run a queued analysis job; failures are persisted for the polling API."""
-    with _JOB_LOCK:
+    """Run a queued analysis job; failures are persisted with lock retries."""
+    try:
+        _run_job(job_id)
+    except Exception as error:
+        logger.exception("Object detection failed for analysis job %s", job_id)
         try:
-            _run_job(job_id)
-        except Exception as error:
-            logger.exception("Object detection failed for analysis job %s", job_id)
             _set_job(
                 job_id,
                 status="failed",
-                message="Object detection failed.",
+                message="Object detection failed. Review the error and try again.",
                 error=str(error)[:1000],
                 completed_at=_now(),
+            )
+        except Exception:
+            logger.critical(
+                "Could not persist failed state for job %s after retrying the database write.",
+                job_id,
+                exc_info=True,
             )
