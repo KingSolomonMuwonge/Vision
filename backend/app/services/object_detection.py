@@ -147,9 +147,18 @@ def _get_session() -> tuple[ort.InferenceSession, str]:
             }
             required = {"num_detections", "detection_boxes", "detection_scores", "detection_classes"}
             if not required.issubset(_OUTPUT_NAMES):
+                actual_outputs = [
+                    {
+                        "name": item.name,
+                        "type": item.type,
+                        "shape": item.shape,
+                    }
+                    for item in _SESSION.get_outputs()
+                ]
                 raise RuntimeError(
                     "The configured SSD MobileNet model is missing expected outputs: "
                     + ", ".join(sorted(required - set(_OUTPUT_NAMES)))
+                    + f". Actual ONNX outputs: {actual_outputs}"
                 )
 
             logger.info(
