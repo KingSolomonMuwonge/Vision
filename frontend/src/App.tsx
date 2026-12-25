@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Activity, AlertTriangle, ArrowUpRight, Bell, CheckCircle2, ChevronDown, Clock3, FileVideo, Fingerprint, LayoutDashboard, Menu, Play, Scan, Shield, ShieldAlert, UploadCloud, Video, X } from 'lucide-react'
 
 type Phase = 'idle' | 'ready' | 'processing' | 'complete'
-const API_BASE = ((import.meta as ImportMeta & { env: { VITE_API_BASE_URL?: string } }).env.VITE_API_BASE_URL || 'https://vision-api-production-b05ed91d.up.railway.app').replace(/\\/$/, '')
+const API_BASE = ((import.meta as ImportMeta & { env: { VITE_API_BASE_URL?: string } }).env.VITE_API_BASE_URL || 'https://vision-api-production-b05ed91d.up.railway.app').replace(/\/$/, '')
 const formatSize = (bytes: number) => bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(0)} KB` : `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 
 export default function App() {
@@ -78,7 +78,7 @@ export default function App() {
               <div className="upload-icon"><UploadCloud size={25}/></div><h3>Drop your video here</h3><p>or <span>browse files</span> from your computer</p><small>Maximum file size: 500 MB</small>
             </div> : <div className="selected-file"><div className="file-icon"><FileVideo size={23}/></div><div className="file-info"><strong>{file.name}</strong><span>{formatSize(file.size)} · Ready to upload</span></div><button className="remove-file" onClick={reset} aria-label="Remove video"><X size={17}/></button></div>}
             {file && <div className="video-preview"><div className="preview-label"><span>VIDEO PREVIEW</span><span>LOCAL FILE</span></div><video ref={videoRef} src={preview} controls playsInline/><div className="video-foot"><span><CheckCircle2 size={14}/> Video loaded in browser</span><button onClick={()=>inputRef.current?.click()}>Replace video</button><input ref={inputRef} type="file" accept="video/*" hidden onChange={e=>chooseFile(e.target.files?.[0])}/></div></div>}
-            <div className="upload-footer"><span><Shield size={14}/> Your selected file stays in this browser preview.</span><span>SECURE BY DESIGN</span></div>
+            <div className="upload-footer"><span><Shield size={14}/> Your selected video is uploaded to the Vision API when you start analysis.</span><span>SECURE BY DESIGN</span></div>
           </section>
 
           <section className="panel analysis-panel">
