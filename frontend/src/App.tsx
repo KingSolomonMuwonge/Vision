@@ -9,7 +9,7 @@ type AnalysisJob = {
   processed_frames: number; total_frames: number; detection_count: number;
   duration_seconds?: number | null; model_name?: string | null; error?: string | null;
   preview_url?: string | null; detections_truncated?: boolean;
-  summary?: { frames_analyzed: number; total_detections: number; objects_by_class: Record<string, number>; model: string } | null;
+  summary?: { frames_analyzed: number; total_detections: number; objects_by_class: Record<string, number>; model: string; sampling_interval_seconds: number; warning?: string | null } | null;
   detections: DetectionItem[]
 }
 const API_BASE = ''
@@ -23,82 +23,238 @@ export default function App() {
   const [apiMessage, setApiMessage] = useState('')
   const [apiError, setApiError] = useState('')
   const [analysis, setAnalysis] = useState<AnalysisJob | null>(null)
+  const [activeJobId, setActiveJobId] = useState<string | null>(null)
   const [dragging, setDragging] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
   const videoRef = useRef<HTMLVideoElement>(null)
+  const activeJobIdRef = useRef<string | null>(null)
+  const pollRunRef = useRef(0)
+  const pollAbortRef = useRef<AbortController | null>(null)
+  const uploadAbortRef = useRef<AbortController | null>(null)
   const classCounts = Object.entries(analysis?.summary?.objects_by_class || {}).sort((a, b) => b[1] - a[1])
 
-  useEffect(() => () => { if (preview) URL.revokeObjectURL(preview) }, [preview])
+  useEffect(() => {
+    const savedJobId = window.localStorage.getItem('vision_active_job_id')
+    if (savedJobId) {
+      activeJobIdRef.current = savedJobId
+      setActiveJobId(savedJobId)
+      setPhase('ready')
+      setApiMessage('A previously started analysis job is saved. Resume its status when ready.')
+    }
+    return () => {
+      pollRunRef.current += 1
+      pollAbortRef.current?.abort()
+      uploadAbortRef.current?.abort()
+      if (preview) URL.revokeObjectURL(preview)
+    }
+  }, [preview])
 
+  const clearActiveJob = () => {
+    activeJobIdRef.current = null
+    setActiveJobId(null)
+    window.localStorage.removeItem('vision_active_job_id')
+  }
+  const stopPolling = () => {
+    pollRunRef.current += 1
+    pollAbortRef.current?.abort()
+    pollAbortRef.current = null
+    uploadAbortRef.current?.abort()
+    uploadAbortRef.current = null
+  }
   const chooseFile = (picked?: File) => {
     if (!picked) return
     if (!picked.type.startsWith('video/')) { alert('Please choose a video file.'); return }
-    if (picked.size > 500 * 1024 * 1024) { alert('For this frontend demo, choose a video smaller than 500 MB.'); return }
+    if (picked.size > 500 * 1024 * 1024) { alert('Maximum file size is 500 MB.'); return }
+    stopPolling()
+    clearActiveJob()
     if (preview) URL.revokeObjectURL(preview)
     setFile(picked); setPreview(URL.createObjectURL(picked)); setPhase('ready'); setProgress(0); setApiError(''); setApiMessage(''); setAnalysis(null)
   }
-  const analyze = async () => {
-    if (!file || phase === 'processing') return
-    setPhase('processing'); setProgress(2); setApiError(''); setApiMessage(''); setAnalysis(null)
-    try {
-      const form = new FormData()
-      form.append('file', file)
-      const uploadResponse = await fetch(API_BASE + '/api/v1/videos', { method: 'POST', body: form })
-      if (!uploadResponse.ok) {
-        const detail = await uploadResponse.json().catch(() => ({}))
-        throw new Error(detail.detail || 'Video upload failed (' + uploadResponse.status + ')')
-      }
-      const uploaded = await uploadResponse.json() as { id: string; filename: string }
-      setProgress(10)
-      const analysisResponse = await fetch(API_BASE + '/api/v1/videos/' + encodeURIComponent(uploaded.id) + '/analysis', { method: 'POST' })
-      if (!analysisResponse.ok) {
-        const detail = await analysisResponse.json().catch(() => ({}))
-        throw new Error(detail.detail || 'Could not create analysis job (' + analysisResponse.status + ')')
-      }
-      const created = await analysisResponse.json() as AnalysisJob
-      setAnalysis(created)
-      let finished = created.status === 'completed'
-      for (let attempt = 0; attempt < 600 && !finished; attempt += 1) {
-        await new Promise(resolve => window.setTimeout(resolve, 1500))
-        const statusResponse = await fetch(API_BASE + '/api/v1/videos/jobs/' + encodeURIComponent(created.id))
-        if (!statusResponse.ok) throw new Error('Could not read analysis status (' + statusResponse.status + ')')
-        const updated = await statusResponse.json() as AnalysisJob
-        setAnalysis(updated)
-        setProgress(Math.min(100, Math.round(updated.progress || 0)))
-        if (updated.status === 'completed') {
-          finished = true
-          setPhase('complete')
-          setApiMessage(updated.message || 'Object detection completed.')
-        } else if (updated.status === 'failed') {
-          throw new Error(updated.error || updated.message || 'Object detection failed.')
+  const pollAnalysis = async (jobId: string, runId: number) => {
+    let consecutiveErrors = 0
+    while (runId === pollRunRef.current) {
+      const controller = new AbortController()
+      pollAbortRef.current = controller
+      try {
+        const response = await fetch(API_BASE + '/api/v1/videos/jobs/' + encodeURIComponent(jobId), { signal: controller.signal })
+        if (!response.ok) {
+          if (response.status === 429 || response.status >= 500) {
+            throw new Error('The analysis service is temporarily unavailable (' + response.status + ').')
+          }
+          const detail = await response.json().catch(() => ({}))
+          const permanentError = new Error(detail.detail || 'Could not retrieve this analysis job (' + response.status + ').') as Error & { permanent?: boolean }
+          permanentError.permanent = true
+          throw permanentError
         }
+
+        const updated = await response.json() as AnalysisJob
+        setAnalysis(updated)
+        setProgress(current => Math.max(current, Math.min(99, 50 + Math.round((updated.progress || 0) / 2))))
+        setApiMessage(updated.message || 'Analysis status updated.')
+        consecutiveErrors = 0
+
+        if (updated.status === 'completed' || updated.status === 'partial') {
+          setProgress(100)
+          setPhase('complete')
+          setApiError('')
+          clearActiveJob()
+          return
+        }
+        if (updated.status === 'failed') {
+          setPhase('ready')
+          setApiError(updated.error || updated.message || 'Object detection failed.')
+          clearActiveJob()
+          return
+        }
+      } catch (error) {
+        if (controller.signal.aborted || runId !== pollRunRef.current) return
+        const failure = error as Error & { permanent?: boolean }
+        if (failure.permanent) {
+          setPhase('ready')
+          setApiError(failure.message)
+          clearActiveJob()
+          return
+        }
+        consecutiveErrors += 1
+        if (consecutiveErrors >= 8) {
+          setPhase('ready')
+          setApiError('Connection interrupted. Your analysis job is still saved on Railway. Click Resume analysis status to reconnect without uploading the video again.')
+          setApiMessage('The server-side analysis continues independently.')
+          return
+        }
+        setApiMessage('Connection interrupted. Retrying status check (' + consecutiveErrors + '/8)...')
+      } finally {
+        if (pollAbortRef.current === controller) pollAbortRef.current = null
       }
-      if (!finished) {
-        throw new Error('Analysis is still running. The job is saved; check its status again shortly.')
-      }
-      setPhase('complete')
-      setProgress(100)
-    } catch (error) {
-      setApiError(error instanceof Error ? error.message : 'Could not connect to the Vision API.')
-      setPhase('ready')
+      const delay = consecutiveErrors ? Math.min(1000 * Math.pow(2, consecutiveErrors - 1), 10000) : 1200
+      await new Promise(resolve => window.setTimeout(resolve, delay))
     }
   }
-  const reset = () => { if (preview) URL.revokeObjectURL(preview); setFile(null); setPreview(''); setPhase('idle'); setProgress(0); setApiMessage(''); setApiError(''); setAnalysis(null); if (inputRef.current) inputRef.current.value = '' }
+
+  const analyze = async () => {
+    if (phase === 'processing') return
+    if (activeJobIdRef.current) {
+      setApiError('')
+      setPhase('processing')
+      const runId = ++pollRunRef.current
+      await pollAnalysis(activeJobIdRef.current, runId)
+      return
+    }
+    if (!file) return
+
+    stopPolling()
+    const uploadController = new AbortController()
+    uploadAbortRef.current = uploadController
+    setPhase('processing')
+    setProgress(0)
+    setApiError('')
+    setApiMessage('Preparing a resumable video upload...')
+    setAnalysis(null)
+    let uploadId: string | null = null
+
+    try {
+      const initResponse = await fetch(API_BASE + '/api/v1/videos/uploads', {
+        method: 'POST',
+        headers: { 'Content-Type': 'application/json' },
+        body: JSON.stringify({
+          filename: file.name,
+          content_type: file.type || 'application/octet-stream',
+          size_bytes: file.size
+        }),
+        signal: uploadController.signal
+      })
+      if (!initResponse.ok) {
+        const detail = await initResponse.json().catch(() => ({}))
+        throw new Error(detail.detail || 'Could not start video upload (' + initResponse.status + ').')
+      }
+      const uploadSession = await initResponse.json() as { upload_id: string; chunk_size: number; expected_chunks: number }
+      uploadId = uploadSession.upload_id
+
+      for (let index = 0; index < uploadSession.expected_chunks; index += 1) {
+        const start = index * uploadSession.chunk_size
+        const end = Math.min(file.size, start + uploadSession.chunk_size)
+        const chunk = file.slice(start, end)
+        let completed = false
+        let lastError = 'Video chunk upload failed.'
+
+        for (let attempt = 0; attempt < 4 && !completed; attempt += 1) {
+          try {
+            const chunkResponse = await fetch(
+              API_BASE + '/api/v1/videos/uploads/' + uploadSession.upload_id + '/chunks/' + index,
+              { method: 'PUT', headers: { 'Content-Type': 'application/octet-stream' }, body: chunk, signal: uploadController.signal }
+            )
+            if (chunkResponse.ok) {
+              completed = true
+            } else {
+              const detail = await chunkResponse.json().catch(() => ({}))
+              lastError = detail.detail || 'Video chunk upload failed (' + chunkResponse.status + ').'
+              if (chunkResponse.status < 500 && chunkResponse.status !== 429) throw new Error(lastError)
+            }
+          } catch (error) {
+            lastError = error instanceof Error ? error.message : 'Network error during chunk upload.'
+            if (attempt === 3) throw new Error(lastError)
+          }
+          if (!completed) await new Promise(resolve => window.setTimeout(resolve, 600 * (attempt + 1)))
+        }
+
+        if (!completed) throw new Error(lastError)
+        const percent = Math.round(end / file.size * 100)
+        setProgress(current => Math.max(current, Math.round(percent * 0.45)))
+        setApiMessage('Uploading video: ' + percent + '%')
+      }
+
+      setApiMessage('Assembling uploaded video on Railway...')
+      const completeResponse = await fetch(API_BASE + '/api/v1/videos/uploads/' + uploadSession.upload_id + '/complete', { method: 'POST', signal: uploadController.signal })
+      if (!completeResponse.ok) {
+        const detail = await completeResponse.json().catch(() => ({}))
+        throw new Error(detail.detail || 'Could not assemble uploaded video (' + completeResponse.status + ').')
+      }
+      const uploaded = await completeResponse.json() as { id: string; filename: string }
+      uploadId = null
+      setProgress(current => Math.max(current, 50))
+      setApiMessage('Video received. Creating the object-detection job...')
+
+      const analysisResponse = await fetch(API_BASE + '/api/v1/videos/' + encodeURIComponent(uploaded.id) + '/analysis', { method: 'POST', signal: uploadController.signal })
+      if (!analysisResponse.ok) {
+        const detail = await analysisResponse.json().catch(() => ({}))
+        throw new Error(detail.detail || 'Could not create analysis job (' + analysisResponse.status + ').')
+      }
+      const created = await analysisResponse.json() as AnalysisJob
+      activeJobIdRef.current = created.id
+      setActiveJobId(created.id)
+      window.localStorage.setItem('vision_active_job_id', created.id)
+      setAnalysis(created)
+      const runId = ++pollRunRef.current
+      await pollAnalysis(created.id, runId)
+    } catch (error) {
+      if (uploadId) {
+        fetch(API_BASE + '/api/v1/videos/uploads/' + uploadId, { method: 'DELETE' }).catch(() => undefined)
+      }
+      if (!uploadController.signal.aborted) {
+        setApiError(error instanceof Error ? error.message : 'Could not complete the video analysis request.')
+        setPhase('ready')
+      }
+    } finally {
+      if (uploadAbortRef.current === uploadController) uploadAbortRef.current = null
+    }
+  }
+
+  const reset = () => { stopPolling(); clearActiveJob(); if (preview) URL.revokeObjectURL(preview); setFile(null); setPreview(''); setPhase('idle'); setProgress(0); setApiMessage(''); setApiError(''); setAnalysis(null); if (inputRef.current) inputRef.current.value = '' }
 
   return <div className="app-shell">
     <aside className="sidebar">
       <div className="brand"><div className="brand-mark"><Scan size={21}/></div><div><strong>VISION</strong><span>BY BLACK SPACE</span></div></div>
       <div className="workspace-label">WORKSPACE</div>
-      <nav><a className="nav-item active"><LayoutDashboard size={17}/> Overview</a><a className="nav-item muted"><Video size={17}/> Video analysis <span className="soon">DEMO</span></a><a className="nav-item muted"><Shield size={17}/> Intelligence reports</a></nav>
-      <div className="sidebar-bottom"><div className="system-card"><div className="system-top"><span className="pulse-dot"/> SYSTEM STATUS</div><strong>YOLO26n object detection</strong><small>CPU inference · Railway API</small></div><div className="profile"><div className="avatar">BS</div><div><strong>Black Space</strong><small>Vision workspace</small></div><ChevronDown size={15}/></div></div>
+      <nav><a className="nav-item active"><LayoutDashboard size={17}/> Overview</a><a className="nav-item muted"><Video size={17}/> Video analysis <span className="soon">LIVE</span></a><a className="nav-item muted"><Shield size={17}/> Intelligence reports</a></nav>
+      <div className="sidebar-bottom"><div className="system-card"><div className="system-top"><span className="pulse-dot"/> SYSTEM STATUS</div><strong>SSD MobileNet V2 detection</strong><small>CPU inference · Railway worker</small></div><div className="profile"><div className="avatar">BS</div><div><strong>Black Space</strong><small>Vision workspace</small></div><ChevronDown size={15}/></div></div>
     </aside>
 
     <main className="main">
       <header className="topbar"><div className="breadcrumb"><span>Workspace</span><b>/</b><strong>Video analysis</strong></div><div className="top-actions"><span className="environment"><i/> LIVE API</span><button className="icon-button" aria-label="Notifications"><Bell size={18}/><em/></button><div className="top-avatar">BS</div><button className="mobile-menu" aria-label="Menu"><Menu/></button></div></header>
       <div className="content">
-        <section className="page-heading"><div><div className="eyebrow"><span className="eyebrow-line"/> VIDEO INTELLIGENCE</div><h1>Video analysis</h1><p>Upload recorded footage to inspect activity, movement and security events.</p></div><div className="heading-meta"><span className="live-indicator"/> PRIVATE WORKSPACE <span className="meta-divider"/> V 0.1.0</div></section>
+        <section className="page-heading"><div><div className="eyebrow"><span className="eyebrow-line"/> VIDEO INTELLIGENCE</div><h1>Video analysis</h1><p>Upload recorded footage to inspect activity, movement and security events.</p></div><div className="heading-meta"><span className="live-indicator"/> PRIVATE WORKSPACE <span className="meta-divider"/> V 0.3.0</div></section>
 
-        <div className="notice"><div className="notice-icon"><Activity size={17}/></div><div><strong>Object detection enabled</strong><span>Vision now analyses sampled video frames with a pretrained YOLO26n model. Results include object classes, confidence scores and bounding boxes. Tracking and threat assessment are separate upcoming capabilities.</span></div><button aria-label="Dismiss notice"><X size={16}/></button></div>
+        <div className="notice"><div className="notice-icon"><Activity size={17}/></div><div><strong>Object detection enabled</strong><span>Vision now analyses sampled video frames with SSD MobileNet V2. Results include object classes, confidence scores and bounding boxes. Tracking and threat assessment are separate upcoming capabilities.</span></div><button aria-label="Dismiss notice"><X size={16}/></button></div>
 
         <div className="workspace-grid">
           <section className="panel upload-panel">
@@ -112,20 +268,20 @@ export default function App() {
           </section>
 
           <section className="panel analysis-panel">
-            <div className="panel-heading"><div><div className="section-kicker">02 / PROCESSING</div><h2>Object detection</h2></div><div className="status-tag"><span className={phase==='complete'?'green-dot':''}/>{phase==='processing'?'PROCESSING':phase==='complete'?'COMPLETE':phase==='ready'?'READY':'STANDBY'}</div></div>
-            <div className="analysis-intro"><div className="scan-illustration"><Scan size={35}/><span/></div><div><strong>YOLO26n frame analysis</strong><p>Finds common objects in sampled frames and records their locations and confidence scores.</p></div></div>
-            <div className="capability-list"><div><span className="cap-icon"><Fingerprint size={16}/></span><span>Object identification</span><small>YOLO26n ACTIVE</small></div><div><span className="cap-icon"><Activity size={16}/></span><span>Movement tracking</span><small>NEXT STAGE</small></div><div><span className="cap-icon"><ShieldAlert size={16}/></span><span>Threat assessment</span><small>NEXT STAGE</small></div></div>
-            {phase==='processing' || phase==='complete' ? <div className="progress-wrap"><div className="progress-copy"><span>{phase==='complete'?'Object detection complete':(analysis?.message || 'Uploading video and starting detection...')}</span><strong>{progress}%</strong></div><div className="progress-track"><i style={{width:`${progress}%`}}/></div><small>{analysis?.processed_frames || 0} of {analysis?.total_frames || 0} sampled frames analysed · {analysis?.model_name || 'Preparing YOLO26n CPU model'}</small></div> : <div className="ready-hint"><Clock3 size={15}/><span>{file?'Video is ready. Start object detection when you are ready.':'Upload a video to start object detection.'}</span></div>}
-            <button className="analyze-button" disabled={!file || phase==='processing'} onClick={analyze}><Play size={16} fill="currentColor"/>{phase==='complete'?'Analyse another video':'Start object detection'}<ArrowUpRight size={16}/></button>
+            <div className="panel-heading"><div><div className="section-kicker">02 / PROCESSING</div><h2>Object detection</h2></div><div className="status-tag"><span className={phase==='complete'?'green-dot':''}/>{analysis?.status === 'failed' ? 'FAILED' : analysis?.status === 'partial' ? 'PARTIAL' : phase==='processing'?'PROCESSING':phase==='complete'?'COMPLETE':phase==='ready'?'READY':'STANDBY'}</div></div>
+            <div className="analysis-intro"><div className="scan-illustration"><Scan size={35}/><span/></div><div><strong>SSD MobileNet V2 frame analysis</strong><p>Finds common objects in sampled frames and records their locations and confidence scores.</p></div></div>
+            <div className="capability-list"><div><span className="cap-icon"><Fingerprint size={16}/></span><span>Object identification</span><small>SSD MOBILENET ACTIVE</small></div><div><span className="cap-icon"><Activity size={16}/></span><span>Movement tracking</span><small>NEXT STAGE</small></div><div><span className="cap-icon"><ShieldAlert size={16}/></span><span>Threat assessment</span><small>NEXT STAGE</small></div></div>
+            {phase==='processing' || phase==='complete' ? <div className="progress-wrap"><div className="progress-copy"><span>{phase==='complete'?'Object detection complete':(apiMessage || analysis?.message || 'Uploading video and starting detection...')}</span><strong>{progress}%</strong></div><div className="progress-track"><i style={{width:`${progress}%`}}/></div><small>{analysis?.processed_frames || 0} of {analysis?.total_frames || 0} sampled frames analysed · {analysis?.model_name || 'Preparing SSD MobileNet V2 CPU model'}</small></div> : <div className="ready-hint"><Clock3 size={15}/><span>{activeJobId?'A saved job is available. Resume its status without uploading again.':file?'Video is ready. Start object detection when you are ready.':'Upload a video to start object detection.'}</span></div>}
+            <button className="analyze-button" disabled={(!file && !activeJobId) || phase==='processing'} onClick={analyze}><Play size={16} fill="currentColor"/>{phase==='complete'?'Run detection again':'Start object detection'}<ArrowUpRight size={16}/></button>
             {apiError && <div className="completion-note error-note"><AlertTriangle size={16}/> {apiError}</div>}{phase==='complete' && <div className="completion-note"><CheckCircle2 size={16}/> {apiMessage || 'Video uploaded and analysis job created.'}</div>}
           </section>
         </div>
 
-        <div className="results-heading"><div><div className="section-kicker">03 / INTELLIGENCE OUTPUT</div><h2>Analysis overview</h2></div><span className="sample-label">{analysis?.status === 'completed' ? 'DETECTION RESULTS' : analysis?.status === 'processing' ? 'DETECTION RUNNING' : 'AWAITING VIDEO'}</span></div>
+        <div className="results-heading"><div><div className="section-kicker">03 / INTELLIGENCE OUTPUT</div><h2>Analysis overview</h2></div><span className="sample-label">{analysis?.status === 'completed' ? 'DETECTION RESULTS' : analysis?.status === 'partial' ? 'PARTIAL RESULTS' : analysis?.status === 'failed' ? 'ANALYSIS FAILED' : analysis?.status === 'processing' ? 'DETECTION RUNNING' : analysis?.status === 'queued' ? 'QUEUED' : activeJobId ? 'JOB SAVED' : 'AWAITING VIDEO'}</span></div>
         <div className="metric-grid"><div className="metric-card"><div className="metric-icon"><Scan size={17}/></div><span>Object detections</span><strong>{analysis?.detection_count ?? '—'}</strong><small>{analysis?.processed_frames ? 'Across ' + analysis.processed_frames + ' sampled frames' : 'No analysis run yet'}</small></div><div className="metric-card"><div className="metric-icon"><Activity size={17}/></div><span>Tracked entities</span><strong>—</strong><small>Tracking is next stage</small></div><div className="metric-card"><div className="metric-icon amber"><AlertTriangle size={17}/></div><span>Classes found</span><strong>{classCounts.length || '—'}</strong><small>{classCounts.slice(0, 3).map(([name]) => name).join(', ') || 'No detections yet'}</small></div><div className="metric-card"><div className="metric-icon"><Clock3 size={17}/></div><span>Video duration</span><strong>{file && videoRef.current?.duration && Number.isFinite(videoRef.current.duration) ? `${Math.floor(videoRef.current.duration/60)}:${String(Math.floor(videoRef.current.duration%60)).padStart(2,'0')}` : '—'}</strong><small>{file?'Duration loads with preview':'No video selected'}</small></div></div>
 
-        <div className="bottom-grid"><section className="panel timeline-panel"><div className="panel-heading"><div><div className="section-kicker">04 / ACTIVITY</div><h2>Event timeline</h2></div><span className="muted-label">VIDEO EVENTS</span></div>{analysis?.detections?.length ? <div className="detection-list">{analysis.detections.slice(0, 14).map((item, index) => <div className="detection-row" key={item.frame_number + '-' + index}><div><strong>{item.class_name}</strong><small>Frame {item.frame_number} · {item.timestamp_seconds.toFixed(1)}s</small></div><span>{Math.round(item.confidence * 100)}%</span></div>)}{analysis.detections_truncated && <small className="detection-footnote">Showing the first {analysis.detections.length} detections. The API stores {analysis.detection_count} in total.</small>}</div> : <div className="empty-state"><div className="empty-icon"><Activity size={22}/></div><strong>{analysis?.status === 'completed' ? 'No objects detected' : 'No detections yet'}</strong><span>{analysis?.status === 'completed' ? 'No objects passed the current confidence threshold in the sampled frames.' : 'Detected objects and their timestamps will appear here after a video is analysed.'}</span></div>}</section><section className="panel report-panel"><div className="panel-heading"><div><div className="section-kicker">05 / REPORT</div><h2>Security assessment</h2></div><Shield size={18} className="report-shield"/></div><div className="report-empty">{analysis?.preview_url ? <img className="detection-preview" src={analysis.preview_url} alt="Annotated object-detection frame"/> : <div className="report-orbit"><ShieldAlert size={25}/></div>}<strong>{analysis?.preview_url ? 'Annotated detection frame' : 'No annotated frame yet'}</strong><p>{analysis?.summary?.model ? analysis.summary.model + ' · ' + analysis.summary.frames_analyzed + ' sampled frames' : 'The first frame containing detections will appear here after analysis.'}</p>{classCounts.slice(0, 6).map(([name, count]) => <span className="class-count" key={name}>{name}: {count}</span>)}<span>DETECTION ONLY · HUMAN REVIEW REQUIRED</span></div></section></div>
-        <footer><span>VISION <b>·</b> BY BLACK SPACE</span><span>VIDEO INTELLIGENCE WORKSPACE <b>·</b> OBJECT DETECTION 0.2.0</span></footer>
+        <div className="bottom-grid"><section className="panel timeline-panel"><div className="panel-heading"><div><div className="section-kicker">04 / ACTIVITY</div><h2>Event timeline</h2></div><span className="muted-label">VIDEO EVENTS</span></div>{analysis?.detections?.length ? <div className="detection-list">{analysis.detections.slice(0, 14).map((item, index) => <div className="detection-row" key={item.frame_number + '-' + index}><div><strong>{item.class_name}</strong><small>Frame {item.frame_number} · {item.timestamp_seconds.toFixed(1)}s</small></div><span>{Math.round(item.confidence * 100)}%</span></div>)}{analysis.detections_truncated && <small className="detection-footnote">Showing the first {analysis.detections.length} detections. The API stores {analysis.detection_count} in total.</small>}</div> : <div className="empty-state"><div className="empty-icon"><Activity size={22}/></div><strong>{analysis?.status === 'completed' || analysis?.status === 'partial' ? 'No objects detected' : 'No detections yet'}</strong><span>{analysis?.status === 'completed' || analysis?.status === 'partial' ? 'No objects passed the current confidence threshold in the sampled frames.' : 'Detected objects and their timestamps will appear here after a video is analysed.'}</span></div>}</section><section className="panel report-panel"><div className="panel-heading"><div><div className="section-kicker">05 / REPORT</div><h2>Security assessment</h2></div><Shield size={18} className="report-shield"/></div><div className="report-empty">{analysis?.preview_url ? <img className="detection-preview" src={analysis.preview_url} alt="Annotated object-detection frame"/> : <div className="report-orbit"><ShieldAlert size={25}/></div>}<strong>{analysis?.preview_url ? 'Annotated detection frame' : 'No annotated frame yet'}</strong><p>{analysis?.summary?.model ? analysis.summary.model + ' · ' + analysis.summary.frames_analyzed + ' sampled frames · every ' + analysis.summary.sampling_interval_seconds + 's' : 'The first frame containing detections will appear here after analysis.'}</p>{analysis?.summary?.warning && <p className="detection-footnote">{analysis.summary.warning}</p>}{classCounts.slice(0, 6).map(([name, count]) => <span className="class-count" key={name}>{name}: {count}</span>)}<span>DETECTION ONLY · HUMAN REVIEW REQUIRED</span></div></section></div>
+        <footer><span>VISION <b>·</b> BY BLACK SPACE</span><span>VIDEO INTELLIGENCE WORKSPACE <b>·</b> OBJECT DETECTION 0.3.0</span></footer>
       </div>
     </main>
   </div>

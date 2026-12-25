@@ -1,4 +1,4 @@
-"""Response schemas for video ingestion and object-detection jobs."""
+"""Response schemas for video uploads, object detection and analysis jobs."""
 from datetime import datetime
 
 from pydantic import BaseModel, Field
@@ -10,6 +10,18 @@ class VideoRead(BaseModel):
     content_type: str
     size_bytes: int
     created_at: datetime
+
+
+class VideoUploadInit(BaseModel):
+    filename: str = Field(min_length=1, max_length=255)
+    content_type: str = Field(default="application/octet-stream", max_length=128)
+    size_bytes: int = Field(gt=0)
+
+
+class VideoUploadSessionRead(BaseModel):
+    upload_id: str
+    chunk_size: int
+    expected_chunks: int
 
 
 class ObjectDetectionRead(BaseModel):
@@ -29,8 +41,9 @@ class AnalysisSummary(BaseModel):
     total_detections: int = 0
     duration_seconds: float = 0.0
     objects_by_class: dict[str, int] = Field(default_factory=dict)
-    model: str = "YOLO26n (COCO)"
+    model: str = "SSD MobileNet V2 (COCO)"
     sampling_interval_seconds: float = 1.0
+    warning: str | None = None
 
 
 class AnalysisJobRead(BaseModel):
