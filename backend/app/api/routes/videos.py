@@ -32,6 +32,7 @@ UPLOAD_DIR = Path(os.getenv("VISION_UPLOAD_DIR", "data/uploads"))
 UPLOAD_TEMP_DIR = Path(os.getenv("VISION_UPLOAD_TEMP_DIR", str(DATA_DIR / "upload_sessions")))
 MAX_UPLOAD_BYTES = int(os.getenv("VISION_MAX_UPLOAD_BYTES", str(500 * 1024 * 1024)))
 CHUNK_SIZE = max(256 * 1024, int(os.getenv("VISION_UPLOAD_CHUNK_BYTES", str(2 * 1024 * 1024))))
+UPLOAD_DISK_RESERVE_BYTES = max(32 * 1024 * 1024, int(os.getenv("VISION_UPLOAD_DISK_RESERVE_BYTES", str(128 * 1024 * 1024))))
 ALLOWED_EXTENSIONS = {".mp4", ".mov", ".avi", ".webm"}
 MAX_RETURNED_DETECTIONS = 500
 DIRECT_UPLOAD_CHUNK_SIZE = 1024 * 1024
@@ -109,6 +110,17 @@ async def create_video_upload(payload: VideoUploadInit) -> VideoUploadSessionRea
         raise HTTPException(status_code=413, detail="Video exceeds the upload size limit")
     if payload.size_bytes <= 0:
         raise HTTPException(status_code=400, detail="The uploaded video is empty")
+
+    DATA_DIR.mkdir(parents=True, exist_ok=True)
+    required_free_bytes = payload.size_bytes + CHUNK_SIZE + UPLOAD_DISK_RESERVE_BYTES
+    available_free_bytes = shutil.disk_usage(DATA_DIR).free
+    if available_free_bytes < required_free_bytes:
+        available_mb = available_free_bytes // (1024 * 1024)
+        required_mb = required_free_bytes // (1024 * 1024)
+        raise HTTPException(
+            status_code=507,
+            detail=f"Not enough storage for this upload. Available: {available_mb} MB; required with safety reserve: {required_mb} MB.",
+        )
 
     upload_id = str(uuid4())
     expected_chunks = (payload.size_bytes + CHUNK_SIZE - 1) // CHUNK_SIZE
@@ -220,37 +232,44 @@ def _finalize_upload(upload_id: str) -> VideoRead:
         )
 
     upload_dir = UPLOAD_TEMP_DIR / upload_id
-    upload_dir.mkdir(parents=True, exist_ok=True)
     filename, extension = _validate_filename(session["filename"])
+    expected_total = int(session["size_bytes"])
+    chunk_size = int(session["chunk_size"])
+    chunk_paths: list[Path] = []
+
+    # Validate every chunk before assembly. Missing/corrupt chunks remain resumable.
+    for index in range(expected_chunks):
+        chunk_path = upload_dir / f"{index}.chunk"
+        expected_chunk_size = min(chunk_size, expected_total - index * chunk_size)
+        if not chunk_path.is_file() or chunk_path.stat().st_size != expected_chunk_size:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Upload chunk {index} is missing or has an invalid size",
+            )
+        chunk_paths.append(chunk_path)
+
     video_id = str(uuid4())
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     destination = UPLOAD_DIR / f"{video_id}{extension}"
     temporary_destination = UPLOAD_DIR / f".{video_id}.assembling"
-    expected_total = int(session["size_bytes"])
     written_total = 0
 
     try:
+        # Each source chunk is removed immediately after its bytes reach the
+        # assembly file. Peak extra disk usage is therefore approximately one
+        # chunk rather than another complete copy of the video.
         with temporary_destination.open("wb") as output:
-            for index in range(expected_chunks):
-                chunk_path = upload_dir / f"{index}.chunk"
-                expected_chunk_size = min(
-                    int(session["chunk_size"]),
-                    expected_total - index * int(session["chunk_size"]),
-                )
-                if not chunk_path.is_file() or chunk_path.stat().st_size != expected_chunk_size:
-                    raise HTTPException(
-                        status_code=409,
-                        detail=f"Upload chunk {index} is missing or has an invalid size",
-                    )
+            for chunk_path in chunk_paths:
                 with chunk_path.open("rb") as chunk_file:
                     while block := chunk_file.read(1024 * 1024):
                         written_total += len(block)
                         output.write(block)
+                output.flush()
+                chunk_path.unlink()
 
         if written_total != expected_total:
-            raise HTTPException(
-                status_code=400,
-                detail=f"Upload size mismatch: expected {expected_total}, assembled {written_total}",
+            raise RuntimeError(
+                f"Upload size mismatch: expected {expected_total}, assembled {written_total}"
             )
 
         temporary_destination.replace(destination)
@@ -282,6 +301,14 @@ def _finalize_upload(upload_id: str) -> VideoRead:
     except Exception:
         temporary_destination.unlink(missing_ok=True)
         destination.unlink(missing_ok=True)
+        # Some source chunks may already have been deleted. Remove the session
+        # so the client cannot be left with an upload that can never complete.
+        try:
+            with get_connection() as connection:
+                connection.execute("DELETE FROM upload_sessions WHERE id = ?", (upload_id,))
+        except Exception:
+            pass
+        shutil.rmtree(upload_dir, ignore_errors=True)
         raise
 
 
