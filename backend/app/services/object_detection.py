@@ -1,4 +1,4 @@
-"""CPU object detection with the Apache-2.0 SSD MobileNet V2 COCO ONNX model."""
+"""CPU YOLOX-Nano object detection with pinned Apache-2.0 ONNX weights."""
 from __future__ import annotations
 
 import hashlib
@@ -16,50 +16,47 @@ from app.services.database import DATA_DIR
 
 logger = logging.getLogger(__name__)
 
-MODEL_NAME = "SSD MobileNet V2 (COCO)"
-MODEL_REVISION = "25a67532e30418eb68d1f49888374c16e8abfa73"
+MODEL_NAME = "YOLOX-Nano (COCO)"
+MODEL_REVISION = "0.1.1rc0"
 MODEL_URL = os.getenv(
     "VISION_MODEL_URL",
-    f"https://huggingface.co/Kalray/ssd-mobilenet-v2/resolve/{MODEL_REVISION}/ssd-mobilenet-v2.onnx?download=true",
+    "https://github.com/Megvii-BaseDetection/YOLOX/releases/download/0.1.1rc0/yolox_nano.onnx",
 )
 MODEL_SHA256 = os.getenv(
     "VISION_MODEL_SHA256",
-    "f0d9458cd8ae5c0cde8eadf22b75c6451059f4d9dd46df266e996dcbec417a8f",
+    "c789161ed43c8269fcd4e67c67eeeb4e80c622da2eb296a20bc6007bd18a0b7d",
 )
-MODEL_PATH = Path(os.getenv("VISION_MODEL_PATH", str(DATA_DIR / "models" / "ssd_mobilenet_v2.onnx")))
-DEFAULT_IMAGE_SIZE = int(os.getenv("VISION_DETECTION_IMAGE_SIZE", "300"))
-DEFAULT_CONFIDENCE = float(os.getenv("VISION_DETECTION_CONFIDENCE", "0.35"))
-MAX_DETECTIONS_PER_FRAME = int(os.getenv("VISION_MAX_DETECTIONS_PER_FRAME", "50"))
+MODEL_PATH = Path(os.getenv("VISION_MODEL_PATH", str(DATA_DIR / "models" / "yolox_nano.onnx")))
+IMAGE_SIZE = 416
+STRIDES = (8, 16, 32)
+CONFIDENCE_THRESHOLD = float(os.getenv("VISION_DETECTION_CONFIDENCE", "0.35"))
+NMS_THRESHOLD = float(os.getenv("VISION_DETECTION_NMS", "0.45"))
+MAX_DETECTIONS_PER_FRAME = max(1, int(os.getenv("VISION_MAX_DETECTIONS_PER_FRAME", "50")))
 
-# TensorFlow Object Detection API / COCO category IDs (not a compact 0-based list).
-COCO_NAMES: dict[int, str] = {
-    1: "person", 2: "bicycle", 3: "car", 4: "motorcycle", 5: "airplane",
-    6: "bus", 7: "train", 8: "truck", 9: "boat", 10: "traffic light",
-    11: "fire hydrant", 13: "stop sign", 14: "parking meter", 15: "bench",
-    16: "bird", 17: "cat", 18: "dog", 19: "horse", 20: "sheep",
-    21: "cow", 22: "elephant", 23: "bear", 24: "zebra", 25: "giraffe",
-    27: "backpack", 28: "umbrella", 31: "handbag", 32: "tie",
-    33: "suitcase", 34: "frisbee", 35: "skis", 36: "snowboard",
-    37: "sports ball", 38: "kite", 39: "baseball bat",
-    40: "baseball glove", 41: "skateboard", 42: "surfboard",
-    43: "tennis racket", 44: "bottle", 46: "wine glass", 47: "cup",
-    48: "fork", 49: "knife", 50: "spoon", 51: "bowl", 52: "banana",
-    53: "apple", 54: "sandwich", 55: "orange", 56: "broccoli",
-    57: "carrot", 58: "hot dog", 59: "pizza", 60: "donut", 61: "cake",
-    62: "chair", 63: "couch", 64: "potted plant", 65: "bed",
-    67: "dining table", 70: "toilet", 72: "tv", 73: "laptop",
-    74: "mouse", 75: "remote", 76: "keyboard", 77: "cell phone",
-    78: "microwave", 79: "oven", 80: "toaster", 81: "sink",
-    82: "refrigerator", 84: "book", 85: "clock", 86: "vase",
-    87: "scissors", 88: "teddy bear", 89: "hair drier", 90: "toothbrush",
-}
+# COCO-80 labels in the ordering used by the official YOLOX export.
+COCO_NAMES = [
+    "person", "bicycle", "car", "motorcycle", "airplane", "bus", "train", "truck",
+    "boat", "traffic light", "fire hydrant", "stop sign", "parking meter", "bench",
+    "bird", "cat", "dog", "horse", "sheep", "cow", "elephant", "bear", "zebra",
+    "giraffe", "backpack", "umbrella", "handbag", "tie", "suitcase", "frisbee",
+    "skis", "snowboard", "sports ball", "kite", "baseball bat", "baseball glove",
+    "skateboard", "surfboard", "tennis racket", "bottle", "wine glass", "cup",
+    "fork", "knife", "spoon", "bowl", "banana", "apple", "sandwich", "orange",
+    "broccoli", "carrot", "hot dog", "pizza", "donut", "cake", "chair", "couch",
+    "potted plant", "bed", "dining table", "toilet", "tv", "laptop", "mouse",
+    "remote", "keyboard", "cell phone", "microwave", "oven", "toaster", "sink",
+    "refrigerator", "book", "clock", "vase", "scissors", "teddy bear", "hair drier",
+    "toothbrush",
+]
+if len(COCO_NAMES) != 80:
+    raise RuntimeError("YOLOX-Nano requires exactly 80 COCO class labels.")
 
 _SESSION: ort.InferenceSession | None = None
 _SESSION_LOCK = threading.Lock()
-_INPUT_NAME = "image_tensor:0"
-_INPUT_SIZE = DEFAULT_IMAGE_SIZE
-_INPUT_TYPE = "tensor(uint8)"
-_OUTPUT_NAMES: dict[str, str] = {}
+_INPUT_NAME = "images"
+_OUTPUT_NAME = "output"
+_GRID: np.ndarray | None = None
+_EXPANDED_STRIDES: np.ndarray | None = None
 
 
 def _sha256(path: Path) -> str:
@@ -74,48 +71,63 @@ def _ensure_model() -> Path:
     MODEL_PATH.parent.mkdir(parents=True, exist_ok=True)
     expected = MODEL_SHA256.strip().lower()
 
-    # Remove the retired YOLO26 cache so it does not consume the limited
-    # persistent Railway volume after the switch to the Apache-licensed model.
-    legacy_model = DATA_DIR / "models" / "yolo26n.onnx"
-    if legacy_model != MODEL_PATH:
-        legacy_model.unlink(missing_ok=True)
-        legacy_model.with_suffix(legacy_model.suffix + ".part").unlink(missing_ok=True)
-
-    if MODEL_PATH.exists() and _sha256(MODEL_PATH).lower() == expected:
-        return MODEL_PATH
-
+    # Retired detector files are not used after the model switch. Remove them
+    # only once the new model is present and its checksum has been verified.
     temporary_path = MODEL_PATH.with_suffix(MODEL_PATH.suffix + ".part")
-    temporary_path.unlink(missing_ok=True)
-    request = Request(MODEL_URL, headers={"User-Agent": "Vision-Object-Detection/1.0"})
-
-    logger.info("Downloading %s model into %s", MODEL_NAME, MODEL_PATH)
-    try:
-        with urlopen(request, timeout=180) as response, temporary_path.open("wb") as output:
-            while chunk := response.read(1024 * 1024):
-                output.write(chunk)
-
-        actual_sha256 = _sha256(temporary_path).lower()
-        if actual_sha256 != expected:
-            raise RuntimeError(
-                "Downloaded detector model failed its SHA-256 integrity check "
-                f"(expected {expected}, got {actual_sha256})."
-            )
-        temporary_path.replace(MODEL_PATH)
-    except Exception:
+    if not MODEL_PATH.exists() or _sha256(MODEL_PATH).lower() != expected:
         temporary_path.unlink(missing_ok=True)
-        raise
+        request = Request(MODEL_URL, headers={"User-Agent": "Vision-Object-Detection/1.0"})
+        logger.info("Downloading %s ONNX model into %s", MODEL_NAME, MODEL_PATH)
+        try:
+            with urlopen(request, timeout=180) as response, temporary_path.open("wb") as output:
+                while chunk := response.read(1024 * 1024):
+                    output.write(chunk)
+
+            actual = _sha256(temporary_path).lower()
+            if actual != expected:
+                raise RuntimeError(
+                    "Downloaded YOLOX-Nano model failed SHA-256 verification "
+                    f"(expected {expected}, got {actual})."
+                )
+            temporary_path.replace(MODEL_PATH)
+        except Exception:
+            temporary_path.unlink(missing_ok=True)
+            raise
+
+    for legacy_name in ("ssd_mobilenet_v2.onnx", "yolo26n.onnx"):
+        legacy_path = DATA_DIR / "models" / legacy_name
+        legacy_path.unlink(missing_ok=True)
+        legacy_path.with_suffix(legacy_path.suffix + ".part").unlink(missing_ok=True)
 
     return MODEL_PATH
 
 
-def _normalise_output_name(name: str) -> str:
-    return name.lower().split(":")[0].split("/")[-1]
+def _build_grid() -> tuple[np.ndarray, np.ndarray]:
+    grids: list[np.ndarray] = []
+    expanded_strides: list[np.ndarray] = []
+
+    # YOLOX output is row-major, concatenated in stride order 8, 16, 32.
+    for stride in STRIDES:
+        grid_height = IMAGE_SIZE // stride
+        grid_width = IMAGE_SIZE // stride
+        grid_y, grid_x = np.meshgrid(
+            np.arange(grid_height, dtype=np.float32),
+            np.arange(grid_width, dtype=np.float32),
+            indexing="ij",
+        )
+        grid = np.stack((grid_x, grid_y), axis=-1).reshape(1, -1, 2)
+        grids.append(grid)
+        expanded_strides.append(
+            np.full((1, grid.shape[1], 1), stride, dtype=np.float32)
+        )
+
+    return np.concatenate(grids, axis=1), np.concatenate(expanded_strides, axis=1)
 
 
-def _get_session() -> tuple[ort.InferenceSession, str]:
-    global _SESSION, _INPUT_NAME, _INPUT_SIZE, _INPUT_TYPE, _OUTPUT_NAMES
+def _get_session() -> ort.InferenceSession:
+    global _SESSION, _INPUT_NAME, _OUTPUT_NAME, _GRID, _EXPANDED_STRIDES
     if _SESSION is not None:
-        return _SESSION, MODEL_NAME
+        return _SESSION
 
     with _SESSION_LOCK:
         if _SESSION is None:
@@ -126,120 +138,163 @@ def _get_session() -> tuple[ort.InferenceSession, str]:
             options.execution_mode = ort.ExecutionMode.ORT_SEQUENTIAL
             options.graph_optimization_level = ort.GraphOptimizationLevel.ORT_ENABLE_ALL
 
-            _SESSION = ort.InferenceSession(
+            session = ort.InferenceSession(
                 str(model_path),
                 sess_options=options,
                 providers=["CPUExecutionProvider"],
             )
-            model_input = _SESSION.get_inputs()[0]
-            _INPUT_NAME = model_input.name
-            _INPUT_TYPE = model_input.type
-            shape = model_input.shape
-
-            if len(shape) == 4 and isinstance(shape[1], int) and isinstance(shape[2], int):
-                _INPUT_SIZE = int(min(shape[1], shape[2]))
-            else:
-                _INPUT_SIZE = DEFAULT_IMAGE_SIZE
-
-            _OUTPUT_NAMES = {
-                _normalise_output_name(item.name): item.name
-                for item in _SESSION.get_outputs()
-            }
-            required = {"num_detections", "detection_boxes", "detection_scores", "detection_classes"}
-            if not required.issubset(_OUTPUT_NAMES):
-                actual_outputs = [
-                    {
-                        "name": item.name,
-                        "type": item.type,
-                        "shape": item.shape,
-                    }
-                    for item in _SESSION.get_outputs()
-                ]
+            inputs = session.get_inputs()
+            outputs = session.get_outputs()
+            if len(inputs) != 1 or inputs[0].name != "images":
                 raise RuntimeError(
-                    "The configured SSD MobileNet model is missing expected outputs: "
-                    + ", ".join(sorted(required - set(_OUTPUT_NAMES)))
-                    + f". Actual ONNX outputs: {actual_outputs}"
+                    f"Unexpected YOLOX-Nano ONNX input contract: "
+                    f"{[(item.name, item.shape, item.type) for item in inputs]}"
+                )
+            if inputs[0].shape != [1, 3, IMAGE_SIZE, IMAGE_SIZE] or inputs[0].type != "tensor(float)":
+                raise RuntimeError(
+                    f"Unexpected YOLOX-Nano input shape/type: {inputs[0].shape} / {inputs[0].type}"
+                )
+            if len(outputs) != 1 or outputs[0].name != "output":
+                raise RuntimeError(
+                    f"Unexpected YOLOX-Nano ONNX output contract: "
+                    f"{[(item.name, item.shape, item.type) for item in outputs]}"
+                )
+            if outputs[0].shape != [1, 3549, 85] or outputs[0].type != "tensor(float)":
+                raise RuntimeError(
+                    f"Unexpected YOLOX-Nano output shape/type: {outputs[0].shape} / {outputs[0].type}"
                 )
 
+            _INPUT_NAME = inputs[0].name
+            _OUTPUT_NAME = outputs[0].name
+            _GRID, _EXPANDED_STRIDES = _build_grid()
+            _SESSION = session
             logger.info(
-                "Loaded %s on CPU (input=%s %s, image_size=%s, outputs=%s)",
+                "Loaded %s on CPU (input=%s %s, output=%s %s)",
                 MODEL_NAME,
-                _INPUT_NAME,
-                _INPUT_TYPE,
-                _INPUT_SIZE,
-                sorted(_OUTPUT_NAMES),
+                inputs[0].name,
+                inputs[0].shape,
+                outputs[0].name,
+                outputs[0].shape,
             )
 
-    return _SESSION, MODEL_NAME
+    return _SESSION
+
+
+def _letterbox(frame: np.ndarray) -> tuple[np.ndarray, float]:
+    """Resize with top-left anchoring and pad right/bottom with 114 (YOLOX export contract)."""
+    height, width = frame.shape[:2]
+    scale = min(IMAGE_SIZE / height, IMAGE_SIZE / width)
+    resized_width = max(1, int(width * scale))
+    resized_height = max(1, int(height * scale))
+    resized = cv2.resize(
+        frame,
+        (resized_width, resized_height),
+        interpolation=cv2.INTER_LINEAR,
+    )
+
+    canvas = np.full((IMAGE_SIZE, IMAGE_SIZE, 3), 114, dtype=np.uint8)
+    canvas[:resized_height, :resized_width] = resized
+
+    # This export expects raw 0-255 BGR, NCHW float32; do not RGB-convert or normalize.
+    tensor = np.ascontiguousarray(canvas.transpose(2, 0, 1)[None], dtype=np.float32)
+    return tensor, scale
+
+
+def _decode_predictions(raw: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
+    """Decode YOLOX [1,3549,85] outputs into input-space boxes and class scores."""
+    if raw.shape != (1, 3549, 85):
+        raise RuntimeError(f"Unexpected YOLOX-Nano output tensor shape: {raw.shape}")
+    assert _GRID is not None and _EXPANDED_STRIDES is not None
+
+    predictions = raw.copy()
+    predictions[..., :2] = (predictions[..., :2] + _GRID) * _EXPANDED_STRIDES
+    predictions[..., 2:4] = (
+        np.exp(np.clip(predictions[..., 2:4], -10.0, 10.0)) * _EXPANDED_STRIDES
+    )
+
+    center_x = predictions[0, :, 0]
+    center_y = predictions[0, :, 1]
+    box_width = predictions[0, :, 2]
+    box_height = predictions[0, :, 3]
+
+    boxes = np.empty((predictions.shape[1], 4), dtype=np.float32)
+    boxes[:, 0] = center_x - box_width / 2
+    boxes[:, 1] = center_y - box_height / 2
+    boxes[:, 2] = center_x + box_width / 2
+    boxes[:, 3] = center_y + box_height / 2
+
+    # This ONNX export already applies sigmoid to objectness and class logits.
+    class_scores = predictions[0, :, 5:85]
+    scores = predictions[0, :, 4:5] * class_scores
+    class_ids = np.argmax(scores, axis=1)
+    confidences = scores[np.arange(scores.shape[0]), class_ids]
+    return boxes, confidences, class_ids
 
 
 def detect_objects(
     frame: np.ndarray,
     confidence_threshold: float | None = None,
 ) -> tuple[list[dict], str]:
-    """Return frame-space boxes, COCO category IDs/names and confidence values."""
+    """Return original-frame boxes, COCO-80 class labels and confidence scores."""
     if frame is None or frame.size == 0:
         raise ValueError("Cannot run object detection on an empty video frame.")
 
-    session, model_name = _get_session()
-    threshold = DEFAULT_CONFIDENCE if confidence_threshold is None else confidence_threshold
+    session = _get_session()
+    threshold = CONFIDENCE_THRESHOLD if confidence_threshold is None else confidence_threshold
     frame_height, frame_width = frame.shape[:2]
 
-    resized = cv2.resize(frame, (_INPUT_SIZE, _INPUT_SIZE), interpolation=cv2.INTER_LINEAR)
-    rgb = cv2.cvtColor(resized, cv2.COLOR_BGR2RGB)
+    tensor, scale = _letterbox(frame)
+    raw = session.run([_OUTPUT_NAME], {_INPUT_NAME: tensor})[0]
+    boxes, scores, class_ids = _decode_predictions(np.asarray(raw))
 
-    if _INPUT_TYPE == "tensor(uint8)":
-        tensor = np.ascontiguousarray(rgb[None, ...], dtype=np.uint8)
-    elif _INPUT_TYPE == "tensor(float)":
-        tensor = np.ascontiguousarray(rgb[None, ...], dtype=np.float32) / 255.0
-    else:
-        raise RuntimeError(f"Unsupported SSD MobileNet input type: {_INPUT_TYPE}")
+    selected = np.where(np.isfinite(scores) & (scores >= threshold))[0]
+    if selected.size == 0:
+        return [], MODEL_NAME
 
-    raw = session.run(None, {_INPUT_NAME: tensor})
-    values = {
-        _normalise_output_name(output.name): value
-        for output, value in zip(session.get_outputs(), raw)
-    }
+    candidate_boxes: list[list[float]] = []
+    candidate_scores: list[float] = []
+    candidate_classes: list[int] = []
 
-    number = int(np.asarray(values["num_detections"]).reshape(-1)[0])
-    boxes = np.asarray(values["detection_boxes"]).reshape(-1, 4)
-    scores = np.asarray(values["detection_scores"]).reshape(-1)
-    classes = np.asarray(values["detection_classes"]).reshape(-1)
-    limit = min(number, len(boxes), len(scores), len(classes))
-    candidates: list[tuple[float, int, tuple[float, float, float, float]]] = []
-
-    for index in range(limit):
-        score = float(scores[index])
-        class_id = int(round(float(classes[index])))
-        if not np.isfinite(score) or score < threshold or class_id not in COCO_NAMES:
-            continue
-
-        # TensorFlow SSD output boxes are normalised [top, left, bottom, right].
-        top, left, bottom, right = [float(value) for value in boxes[index]]
-        x1 = min(max(left, 0.0), 1.0) * frame_width
-        y1 = min(max(top, 0.0), 1.0) * frame_height
-        x2 = min(max(right, 0.0), 1.0) * frame_width
-        y2 = min(max(bottom, 0.0), 1.0) * frame_height
-
+    for index in selected:
+        x1, y1, x2, y2 = (boxes[index] / scale).tolist()
+        x1 = min(max(x1, 0.0), float(frame_width))
+        y1 = min(max(y1, 0.0), float(frame_height))
+        x2 = min(max(x2, 0.0), float(frame_width))
+        y2 = min(max(y2, 0.0), float(frame_height))
         if x2 <= x1 or y2 <= y1:
             continue
-        candidates.append((score, class_id, (x1, y1, x2, y2)))
+
+        candidate_boxes.append([x1, y1, x2 - x1, y2 - y1])
+        candidate_scores.append(float(scores[index]))
+        candidate_classes.append(int(class_ids[index]))
+
+    if not candidate_boxes:
+        return [], MODEL_NAME
+
+    # The reference YOLOX ONNX demo uses class-agnostic NMS at IoU 0.45.
+    keep = cv2.dnn.NMSBoxes(
+        candidate_boxes,
+        candidate_scores,
+        float(threshold),
+        float(NMS_THRESHOLD),
+    )
+    keep_indices = np.asarray(keep).reshape(-1).tolist() if len(keep) else []
 
     detections: list[dict] = []
-    for score, class_id, box in sorted(candidates, key=lambda item: item[0], reverse=True):
-        x1, y1, x2, y2 = box
+    for index in keep_indices:
+        x, y, width, height = candidate_boxes[index]
+        class_id = candidate_classes[index]
         detections.append(
             {
                 "class_id": class_id,
                 "class_name": COCO_NAMES[class_id],
-                "confidence": round(score, 5),
-                "x1": round(x1, 2),
-                "y1": round(y1, 2),
-                "x2": round(x2, 2),
-                "y2": round(y2, 2),
+                "confidence": round(candidate_scores[index], 5),
+                "x1": round(x, 2),
+                "y1": round(y, 2),
+                "x2": round(x + width, 2),
+                "y2": round(y + height, 2),
             }
         )
-        if len(detections) >= MAX_DETECTIONS_PER_FRAME:
-            break
 
-    return detections, model_name
+    detections.sort(key=lambda item: item["confidence"], reverse=True)
+    return detections[:MAX_DETECTIONS_PER_FRAME], MODEL_NAME
