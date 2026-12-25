@@ -1,79 +1,50 @@
 # Vision
 
-**Vision** is an AI-assisted video intelligence platform intended to help authorized teams understand activity across existing CCTV and IP-camera systems.
+Vision is an AI-assisted video intelligence platform for authorized CCTV and recorded-video workflows.
 
-This repository is under active development. It clearly separates implemented functionality from planned work; planned capabilities are not operational features.
+## Architecture
+- Frontend: React + TypeScript + Vite, hosted on Netlify.
+- Backend: Python 3.11+ and FastAPI in `backend/`.
+- Current prototype persistence: SQLite metadata and local disk uploads.
+- Planned production services: managed Postgres, object storage, and a separate background inference worker.
 
-## Initial goals
+## Backend API
+- `GET /health` — process health check.
+- `GET /docs` — interactive OpenAPI documentation.
+- Camera registration/list/detail/delete endpoints under `/api/v1/cameras`.
+- `POST /api/v1/videos` — upload MP4, MOV, AVI or WEBM clips (500 MiB default cap).
+- `GET /api/v1/videos` — list uploaded video metadata.
+- `POST /api/v1/videos/{video_id}/analysis` — create a job record with `awaiting_engine` status.
+- `GET /api/v1/videos/jobs/{job_id}` — read job status.
 
-- Ingest authorized video streams and recorded clips.
-- Detect and track people and common objects.
-- Turn detections into reviewable events with timestamps and camera context.
-- Provide an operator interface for reviewing video and alerts.
-- Support practical on-premises and edge deployments, with privacy and security controls.
+Important: uploads are stored on the API machine and SQLite stores metadata. This is for local development or a single-instance prototype with a persistent disk, not production storage. The analysis endpoint does not run AI inference yet. Authentication, managed database/object storage, a worker queue and monitoring must be added before handling sensitive CCTV data on a public API.
 
-## Initial architecture
-
-```text
-IP cameras / recorded clips
-          |
-          v
-Video ingestion (RTSP / file)
-          |
-          v
-Frame sampling and processing
-          |
-          v
-Detection and tracking
-          |
-          v
-Event API and persistence
-          |
-          v
-Operator dashboard and alerts
-```
-
-## Development status
-
-**Implemented:** FastAPI scaffold, health endpoint, and camera registration/list/detail/delete endpoints. Camera records are currently held in memory for local development and are lost when the API restarts.
-
-**Planned:** video ingestion, inference, tracking, event management, dashboard, authentication, audit logging, deployment packaging, and integration testing.
-
-## Principles
-
-- Require authorization for every camera and recording source.
-- Use human review for consequential security decisions.
-- Do not treat detections as identities; identity recognition is not part of the initial scope.
-- Minimize collection and retention; document retention settings.
-- Protect streams, credentials, event data, and operator accounts.
-- Measure accuracy, latency, and resource use on representative footage before making performance claims.
-
-## Getting started
-
-Requirements: Python 3.11+
-
+## Run locally (Windows PowerShell)
 ```powershell
 cd backend
 python -m venv .venv
 .venv\Scripts\Activate.ps1
 pip install -r requirements.txt
-uvicorn app.main:app --reload
+uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 ```
 
-Open http://127.0.0.1:8000/health. Interactive API documentation is available at http://127.0.0.1:8000/docs. Camera endpoints are under `/api/v1/cameras`.
+Open http://127.0.0.1:8000/health and http://127.0.0.1:8000/docs.
 
-## Project layout
+## Container
+Build from the repository root with `docker build -f backend/Dockerfile -t vision-api ./backend`.
+Run with a persistent volume mounted at `/app/data`; otherwise SQLite data and uploaded files will be lost when the container is replaced.
 
-```text
-backend/
-  app/
-    __init__.py
-    main.py
-  requirements.txt
-docs/
-  ROADMAP.md
-```
+## Environment variables
+- `VISION_DATA_DIR` — SQLite database directory (default `data`).
+- `VISION_UPLOAD_DIR` — uploaded video directory (default `data/uploads`).
+- `VISION_MAX_UPLOAD_BYTES` — upload cap in bytes (default 500 MiB).
+- `VISION_CORS_ORIGINS` — comma-separated allowed browser origins.
 
-## License
+## Principles
+- Require authorization for every camera and recording source.
+- Use human review for consequential security decisions.
+- Do not infer criminal intent or identity from detections.
+- Minimize collection and retention; protect streams and event data.
+- Measure accuracy, latency and false alarms before making performance claims.
 
-No license has been selected. All rights reserved unless and until a license is added.
+No software license has been selected; all rights reserved unless and until a license is added.
