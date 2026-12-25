@@ -112,16 +112,6 @@ async def create_video_upload(payload: VideoUploadInit) -> VideoUploadSessionRea
         raise HTTPException(status_code=400, detail="The uploaded video is empty")
 
     DATA_DIR.mkdir(parents=True, exist_ok=True)
-    required_free_bytes = payload.size_bytes + CHUNK_SIZE + UPLOAD_DISK_RESERVE_BYTES
-    available_free_bytes = shutil.disk_usage(DATA_DIR).free
-    if available_free_bytes < required_free_bytes:
-        available_mb = available_free_bytes // (1024 * 1024)
-        required_mb = required_free_bytes // (1024 * 1024)
-        raise HTTPException(
-            status_code=507,
-            detail=f"Not enough storage for this upload. Available: {available_mb} MB; required with safety reserve: {required_mb} MB.",
-        )
-
     upload_id = str(uuid4())
     expected_chunks = (payload.size_bytes + CHUNK_SIZE - 1) // CHUNK_SIZE
     created_at = _utc_now().isoformat()
@@ -129,7 +119,30 @@ async def create_video_upload(payload: VideoUploadInit) -> VideoUploadSessionRea
     upload_dir.mkdir(parents=True, exist_ok=False)
 
     try:
+        # Reserve outstanding upload sizes under an immediate SQLite write
+        # lock, so concurrent session creation cannot overcommit the volume.
         with get_connection() as connection:
+            connection.execute("BEGIN IMMEDIATE")
+            reserved_bytes = connection.execute(
+                "SELECT COALESCE(SUM(size_bytes), 0) AS total FROM upload_sessions"
+            ).fetchone()["total"]
+            available_free_bytes = shutil.disk_usage(DATA_DIR).free
+            required_free_bytes = (
+                int(reserved_bytes)
+                + payload.size_bytes
+                + CHUNK_SIZE
+                + UPLOAD_DISK_RESERVE_BYTES
+            )
+            if available_free_bytes < required_free_bytes:
+                available_mb = available_free_bytes // (1024 * 1024)
+                required_mb = required_free_bytes // (1024 * 1024)
+                raise HTTPException(
+                    status_code=507,
+                    detail=(
+                        f"Not enough storage for this upload. Available: {available_mb} MB; "
+                        f"required including existing reservations and safety reserve: {required_mb} MB."
+                    ),
+                )
             connection.execute(
                 """INSERT INTO upload_sessions
                    (id, filename, content_type, size_bytes, chunk_size, expected_chunks, created_at)
