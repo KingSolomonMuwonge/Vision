@@ -30,6 +30,16 @@ uvicorn app.main:app --reload --host 0.0.0.0 --port 8000
 
 Open http://127.0.0.1:8000/health and http://127.0.0.1:8000/docs.
 
+## Railway deployment (initial private staging)
+1. Create a Railway project and add a service from this GitHub repository (`KingSolomonMuwonge/Vision`).
+2. Set the service root directory to `/backend` so Railway uses `backend/Dockerfile` and `backend/railway.toml`.
+3. Add a Railway Volume mounted at `/app/data`.
+4. Set `VISION_DATA_DIR=/app/data` and `VISION_UPLOAD_DIR=/app/data/uploads`.
+5. Set `VISION_CORS_ORIGINS` to the exact Netlify production origin, plus any preview origins you explicitly use.
+6. Generate a Railway public domain only for private staging after access protection is configured. Railway health checks use `/health`.
+
+The service listens on Railway's injected `PORT`. Keep this API private until authentication and authorization are implemented; a public URL alone is not access control.
+
 ## Container
 Build from the repository root with `docker build -f backend/Dockerfile -t vision-api ./backend`.
 Run with a persistent volume mounted at `/app/data`; otherwise SQLite data and uploaded files will be lost when the container is replaced.
