@@ -35,7 +35,7 @@ Operator dashboard and alerts
 
 ## Development status
 
-**Implemented:** initial repository and API scaffold.
+**Implemented:** FastAPI scaffold, health endpoint, and camera registration/list/detail/delete endpoints. Camera records are currently held in memory for local development and are lost when the API restarts.
 
 **Planned:** video ingestion, inference, tracking, event management, dashboard, authentication, audit logging, deployment packaging, and integration testing.
 
@@ -60,7 +60,7 @@ pip install -r requirements.txt
 uvicorn app.main:app --reload
 ```
 
-Open http://127.0.0.1:8000/health.
+Open http://127.0.0.1:8000/health. Interactive API documentation is available at http://127.0.0.1:8000/docs. Camera endpoints are under `/api/v1/cameras`.
 
 ## Project layout
 
