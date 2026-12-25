@@ -41,7 +41,7 @@ class AnalysisSummary(BaseModel):
     total_detections: int = 0
     duration_seconds: float = 0.0
     objects_by_class: dict[str, int] = Field(default_factory=dict)
-    model: str = "SSD MobileNet V2 (COCO)"
+    model: str = "YOLOX-Nano (COCO)"
     sampling_interval_seconds: float = 1.0
     warning: str | None = None
 
