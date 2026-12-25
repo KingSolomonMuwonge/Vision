@@ -85,7 +85,7 @@ export default function App() {
 
         const updated = await response.json() as AnalysisJob
         setAnalysis(updated)
-        setProgress(current => Math.max(current, 50 + Math.round((updated.progress || 0) / 2)))
+        setProgress(current => Math.max(current, Math.min(99, 50 + Math.round((updated.progress || 0) / 2))))
         setApiMessage(updated.message || 'Analysis status updated.')
         consecutiveErrors = 0
 
