@@ -1,7 +1,7 @@
 """Camera registration endpoints.
 
 The initial registry is in-memory for local development only. It resets when
- the API process restarts and must be replaced with persistent storage before
+the API process restarts and must be replaced with persistent storage before
 production use.
 """
 
