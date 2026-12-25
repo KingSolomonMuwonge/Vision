@@ -2,7 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Activity, AlertTriangle, ArrowUpRight, Bell, CheckCircle2, ChevronDown, Clock3, FileVideo, Fingerprint, LayoutDashboard, Menu, Play, Scan, Shield, ShieldAlert, UploadCloud, Video, X } from 'lucide-react'
 
 type Phase = 'idle' | 'ready' | 'processing' | 'complete'
-const API_BASE = ((import.meta as ImportMeta & { env: { VITE_API_BASE_URL?: string } }).env.VITE_API_BASE_URL || 'https://vision-api-production-b05ed91d.up.railway.app').replace(/\/$/, '')
+const API_BASE = ''
 const formatSize = (bytes: number) => bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(0)} KB` : `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 
 export default function App() {
