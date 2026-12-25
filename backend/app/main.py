@@ -1,17 +1,15 @@
-"""Initial HTTP API for Vision.
-
-This module intentionally contains only the health endpoint. Camera ingestion,
-computer-vision inference, and alerting will be introduced as separate,
-testable components in later milestones.
-"""
+"""Initial HTTP API for Vision."""
 
 from fastapi import FastAPI
+
+from app.api.routes.cameras import router as cameras_router
 
 app = FastAPI(
     title="Vision API",
     description="AI-assisted video intelligence platform",
-    version="0.1.0",
+    version="0.2.0",
 )
+app.include_router(cameras_router, prefix="/api/v1")
 
 
 @app.get("/health", tags=["system"])
