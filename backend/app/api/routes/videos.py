@@ -284,7 +284,7 @@ def _finalize_upload(upload_id: str) -> VideoRead:
     video_id = str(uuid4())
     UPLOAD_DIR.mkdir(parents=True, exist_ok=True)
     destination = UPLOAD_DIR / f"{video_id}{extension}"
-    temporary_destination = UPLOAD_DIR / f".{video_id}.assembling"
+    temporary_destination = upload_dir / "assembling.tmp"
     written_total = 0
 
     try:
