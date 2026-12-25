@@ -30,6 +30,7 @@ export default function App() {
   const activeJobIdRef = useRef<string | null>(null)
   const pollRunRef = useRef(0)
   const pollAbortRef = useRef<AbortController | null>(null)
+  const uploadAbortRef = useRef<AbortController | null>(null)
   const classCounts = Object.entries(analysis?.summary?.objects_by_class || {}).sort((a, b) => b[1] - a[1])
 
   useEffect(() => {
@@ -43,6 +44,7 @@ export default function App() {
     return () => {
       pollRunRef.current += 1
       pollAbortRef.current?.abort()
+      uploadAbortRef.current?.abort()
       if (preview) URL.revokeObjectURL(preview)
     }
   }, [preview])
@@ -56,6 +58,8 @@ export default function App() {
     pollRunRef.current += 1
     pollAbortRef.current?.abort()
     pollAbortRef.current = null
+    uploadAbortRef.current?.abort()
+    uploadAbortRef.current = null
   }
   const chooseFile = (picked?: File) => {
     if (!picked) return
@@ -139,6 +143,8 @@ export default function App() {
     if (!file) return
 
     stopPolling()
+    const uploadController = new AbortController()
+    uploadAbortRef.current = uploadController
     setPhase('processing')
     setProgress(0)
     setApiError('')
@@ -154,7 +160,8 @@ export default function App() {
           filename: file.name,
           content_type: file.type || 'application/octet-stream',
           size_bytes: file.size
-        })
+        }),
+        signal: uploadController.signal
       })
       if (!initResponse.ok) {
         const detail = await initResponse.json().catch(() => ({}))
@@ -174,7 +181,7 @@ export default function App() {
           try {
             const chunkResponse = await fetch(
               API_BASE + '/api/v1/videos/uploads/' + uploadSession.upload_id + '/chunks/' + index,
-              { method: 'PUT', headers: { 'Content-Type': 'application/octet-stream' }, body: chunk }
+              { method: 'PUT', headers: { 'Content-Type': 'application/octet-stream' }, body: chunk, signal: uploadController.signal }
             )
             if (chunkResponse.ok) {
               completed = true
@@ -197,7 +204,7 @@ export default function App() {
       }
 
       setApiMessage('Assembling uploaded video on Railway...')
-      const completeResponse = await fetch(API_BASE + '/api/v1/videos/uploads/' + uploadSession.upload_id + '/complete', { method: 'POST' })
+      const completeResponse = await fetch(API_BASE + '/api/v1/videos/uploads/' + uploadSession.upload_id + '/complete', { method: 'POST', signal: uploadController.signal })
       if (!completeResponse.ok) {
         const detail = await completeResponse.json().catch(() => ({}))
         throw new Error(detail.detail || 'Could not assemble uploaded video (' + completeResponse.status + ').')
@@ -207,7 +214,7 @@ export default function App() {
       setProgress(current => Math.max(current, 50))
       setApiMessage('Video received. Creating the object-detection job...')
 
-      const analysisResponse = await fetch(API_BASE + '/api/v1/videos/' + encodeURIComponent(uploaded.id) + '/analysis', { method: 'POST' })
+      const analysisResponse = await fetch(API_BASE + '/api/v1/videos/' + encodeURIComponent(uploaded.id) + '/analysis', { method: 'POST', signal: uploadController.signal })
       if (!analysisResponse.ok) {
         const detail = await analysisResponse.json().catch(() => ({}))
         throw new Error(detail.detail || 'Could not create analysis job (' + analysisResponse.status + ').')
@@ -223,8 +230,12 @@ export default function App() {
       if (uploadId) {
         fetch(API_BASE + '/api/v1/videos/uploads/' + uploadId, { method: 'DELETE' }).catch(() => undefined)
       }
-      setApiError(error instanceof Error ? error.message : 'Could not complete the video analysis request.')
-      setPhase('ready')
+      if (!uploadController.signal.aborted) {
+        setApiError(error instanceof Error ? error.message : 'Could not complete the video analysis request.')
+        setPhase('ready')
+      }
+    } finally {
+      if (uploadAbortRef.current === uploadController) uploadAbortRef.current = null
     }
   }
 
