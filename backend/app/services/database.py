@@ -194,3 +194,22 @@ def list_queued_analysis_jobs(limit: int = 100) -> list[str]:
             (limit,),
         ).fetchall()
     return [row["id"] for row in rows]
+
+
+def cleanup_stale_upload_sessions(max_age_hours: int = 24) -> list[str]:
+    """Delete abandoned upload-session records older than the configured age."""
+    from datetime import timedelta
+
+    cutoff = (datetime.now(UTC) - timedelta(hours=max_age_hours)).isoformat()
+    with get_connection() as connection:
+        rows = connection.execute(
+            "SELECT id FROM upload_sessions WHERE created_at < ?",
+            (cutoff,),
+        ).fetchall()
+        upload_ids = [row["id"] for row in rows]
+        if upload_ids:
+            connection.executemany(
+                "DELETE FROM upload_sessions WHERE id = ?",
+                [(upload_id,) for upload_id in upload_ids],
+            )
+    return upload_ids
