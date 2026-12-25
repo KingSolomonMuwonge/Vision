@@ -1,13 +1,10 @@
-"""Small SQLite persistence layer for the initial Vision API.
-
-SQLite is suitable for local development and a single-instance prototype.
-Use managed Postgres before running multiple API instances in production.
-"""
+"""SQLite persistence, schema migrations and recovery for Vision."""
 from __future__ import annotations
 
 import os
 import sqlite3
 from contextlib import contextmanager
+from datetime import UTC, datetime
 from pathlib import Path
 from typing import Iterator
 
@@ -18,8 +15,9 @@ DB_PATH = DATA_DIR / "vision.db"
 @contextmanager
 def get_connection() -> Iterator[sqlite3.Connection]:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
-    connection = sqlite3.connect(DB_PATH)
+    connection = sqlite3.connect(DB_PATH, timeout=20.0)
     connection.row_factory = sqlite3.Row
+    connection.execute("PRAGMA busy_timeout = 20000")
     connection.execute("PRAGMA foreign_keys = ON")
     try:
         yield connection
@@ -34,6 +32,7 @@ def get_connection() -> Iterator[sqlite3.Connection]:
 def init_db() -> None:
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     with get_connection() as connection:
+        connection.execute("PRAGMA journal_mode = WAL")
         connection.executescript(
             """
             CREATE TABLE IF NOT EXISTS videos (
@@ -44,12 +43,14 @@ def init_db() -> None:
                 size_bytes INTEGER NOT NULL,
                 created_at TEXT NOT NULL
             );
+
             CREATE TABLE IF NOT EXISTS analysis_jobs (
                 id TEXT PRIMARY KEY,
                 video_id TEXT NOT NULL REFERENCES videos(id) ON DELETE CASCADE,
                 status TEXT NOT NULL,
                 created_at TEXT NOT NULL
             );
+
             CREATE TABLE IF NOT EXISTS object_detections (
                 id TEXT PRIMARY KEY,
                 job_id TEXT NOT NULL REFERENCES analysis_jobs(id) ON DELETE CASCADE,
@@ -65,13 +66,36 @@ def init_db() -> None:
                 frame_width INTEGER NOT NULL,
                 frame_height INTEGER NOT NULL
             );
+
             CREATE INDEX IF NOT EXISTS idx_object_detections_job_time
                 ON object_detections(job_id, timestamp_seconds);
+
+            CREATE INDEX IF NOT EXISTS idx_analysis_jobs_status_created
+                ON analysis_jobs(status, created_at);
+
+            CREATE TABLE IF NOT EXISTS upload_sessions (
+                id TEXT PRIMARY KEY,
+                filename TEXT NOT NULL,
+                content_type TEXT NOT NULL,
+                size_bytes INTEGER NOT NULL,
+                chunk_size INTEGER NOT NULL,
+                expected_chunks INTEGER NOT NULL,
+                created_at TEXT NOT NULL
+            );
+
+            CREATE TABLE IF NOT EXISTS upload_chunks (
+                upload_id TEXT NOT NULL REFERENCES upload_sessions(id) ON DELETE CASCADE,
+                chunk_index INTEGER NOT NULL,
+                size_bytes INTEGER NOT NULL,
+                created_at TEXT NOT NULL,
+                PRIMARY KEY (upload_id, chunk_index)
+            );
             """
         )
 
         existing_columns = {
-            row["name"] for row in connection.execute("PRAGMA table_info(analysis_jobs)").fetchall()
+            row["name"]
+            for row in connection.execute("PRAGMA table_info(analysis_jobs)").fetchall()
         }
         migrations = {
             "progress": "REAL NOT NULL DEFAULT 0",
@@ -92,3 +116,81 @@ def init_db() -> None:
                 connection.execute(
                     f"ALTER TABLE analysis_jobs ADD COLUMN {column} {definition}"
                 )
+
+
+def recover_interrupted_jobs() -> list[str]:
+    """Requeue unfinished jobs after a process restart and discard partial output."""
+    now = datetime.now(UTC).isoformat()
+    preview_paths: list[str] = []
+
+    with get_connection() as connection:
+        interrupted = connection.execute(
+            """SELECT id, preview_path FROM analysis_jobs
+               WHERE status IN ('queued', 'processing')"""
+        ).fetchall()
+
+        job_ids = [row["id"] for row in interrupted]
+        preview_paths = [row["preview_path"] for row in interrupted if row["preview_path"]]
+
+        if job_ids:
+            connection.executemany(
+                "DELETE FROM object_detections WHERE job_id = ?",
+                [(job_id,) for job_id in job_ids],
+            )
+            connection.execute(
+                """UPDATE analysis_jobs
+                   SET status = 'queued',
+                       progress = 0,
+                       processed_frames = 0,
+                       total_frames = 0,
+                       detection_count = 0,
+                       duration_seconds = NULL,
+                       summary_json = NULL,
+                       preview_path = NULL,
+                       model_name = NULL,
+                       error = NULL,
+                       started_at = NULL,
+                       completed_at = NULL,
+                       message = 'Analysis requeued after an API restart.'
+                   WHERE status IN ('queued', 'processing')"""
+            )
+
+        connection.execute(
+            """UPDATE analysis_jobs
+               SET status = 'failed',
+                   progress = 0,
+                   message = 'This job predates the object-detection worker. Please run analysis again.',
+                   error = 'Legacy awaiting_engine job',
+                   completed_at = ?
+               WHERE status = 'awaiting_engine'""",
+            (now,),
+        )
+
+        queued = connection.execute(
+            "SELECT id FROM analysis_jobs WHERE status = 'queued' ORDER BY created_at ASC"
+        ).fetchall()
+
+    for raw_path in preview_paths:
+        try:
+            Path(raw_path).unlink(missing_ok=True)
+        except OSError:
+            pass
+
+    return [row["id"] for row in queued]
+
+
+def count_active_analysis_jobs() -> int:
+    with get_connection() as connection:
+        row = connection.execute(
+            "SELECT COUNT(*) AS count FROM analysis_jobs WHERE status IN ('queued', 'processing')"
+        ).fetchone()
+    return int(row["count"])
+
+
+def list_queued_analysis_jobs(limit: int = 100) -> list[str]:
+    with get_connection() as connection:
+        rows = connection.execute(
+            "SELECT id FROM analysis_jobs WHERE status = 'queued' ORDER BY created_at ASC LIMIT ?",
+            (limit,),
+        ).fetchall()
+    return [row["id"] for row in rows]
