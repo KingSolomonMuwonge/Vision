@@ -24,7 +24,14 @@ async def _refill_queue() -> None:
     if _QUEUE is None:
         return
 
-    for job_id in list_queued_analysis_jobs(limit=MAX_ACTIVE_ANALYSIS_JOBS):
+    try:
+        queued_ids = list_queued_analysis_jobs(limit=MAX_ACTIVE_ANALYSIS_JOBS)
+    except Exception:
+        logger.exception("Could not refresh the persisted analysis queue; will retry.")
+        await asyncio.sleep(1)
+        return
+
+    for job_id in queued_ids:
         if _QUEUE.full():
             break
         if job_id in _ENQUEUED:
