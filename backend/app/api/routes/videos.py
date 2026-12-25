@@ -25,7 +25,7 @@ from app.services.analysis_queue import (
     enqueue_analysis_job,
     worker_is_running,
 )
-from app.services.database import DATA_DIR, count_active_analysis_jobs, get_connection
+from app.services.database import DATA_DIR, cleanup_stale_upload_sessions, count_active_analysis_jobs, get_connection
 
 router = APIRouter(prefix="/videos", tags=["videos"])
 UPLOAD_DIR = Path(os.getenv("VISION_UPLOAD_DIR", "data/uploads"))
@@ -110,6 +110,12 @@ async def create_video_upload(payload: VideoUploadInit) -> VideoUploadSessionRea
         raise HTTPException(status_code=413, detail="Video exceeds the upload size limit")
     if payload.size_bytes <= 0:
         raise HTTPException(status_code=400, detail="The uploaded video is empty")
+
+    expired_upload_ids = cleanup_stale_upload_sessions(
+        max_age_hours=max(1, int(os.getenv("VISION_UPLOAD_SESSION_TTL_HOURS", "24")))
+    )
+    for expired_upload_id in expired_upload_ids:
+        shutil.rmtree(UPLOAD_TEMP_DIR / expired_upload_id, ignore_errors=True)
 
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     upload_id = str(uuid4())
