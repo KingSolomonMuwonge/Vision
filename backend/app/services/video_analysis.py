@@ -93,7 +93,7 @@ def _run_job(job_id: str) -> None:
         job_id,
         status="processing",
         progress=0.0,
-        message="Loading the SSD MobileNet V2 object detector...",
+        message="Loading the YOLOX-Nano object detector...",
         started_at=_now(),
         error=None,
     )
@@ -136,7 +136,7 @@ def _run_job(job_id: str) -> None:
         total_detections = 0
         processed_frames = 0
         preview_path: Path | None = None
-        model_name = "SSD MobileNet V2 (COCO)"
+        model_name = "YOLOX-Nano (COCO)"
 
         if frame_positions:
             frames_to_process = ((position, None) for position in frame_positions)
