@@ -43,7 +43,7 @@ Chunked browser upload:
 5. Poll GET /api/v1/videos/jobs/{job_id}.
 6. Fetch the annotated frame from the returned preview_url.
 
-The legacy multipart POST /api/v1/videos endpoint remains available for API clients. The browser UI uses chunked upload because the Netlify proxy has a 26-second per-request timeout.
+The legacy multipart POST /api/v1/videos endpoint remains available for API clients. The browser UI uses chunked upload because the Netlify proxy has a 26-second per-request timeout. Each session reserves remaining upload space against the persistent volume and enforces a safety reserve. During assembly, source chunks are deleted as they are copied so the volume does not need a second complete copy of the video. Abandoned upload sessions older than the configured TTL are removed at startup and when a new upload begins.
 
 ## Worker and storage settings
 
@@ -62,7 +62,7 @@ Optional environment variables:
 - VISION_MAX_ACTIVE_ANALYSIS_JOBS (default 8)
 - VISION_UPLOAD_CHUNK_BYTES (default 2 MiB)
 
-This is a single-instance prototype. Before adding Railway replicas or multiple API processes, move work dispatch to a shared queue and use shared relational storage. Multi-tenant authentication, upload-session expiry enforcement, object storage and tenant isolation remain production-readiness work.
+This is a single-instance prototype. The worker queue is bounded and single-consumer within this process; before adding Railway replicas or multiple API processes, move work dispatch to a shared queue and use shared relational storage. Multi-tenant authentication, upload-session expiry enforcement, object storage and tenant isolation remain production-readiness work.
 
 ## Model limitations
 
