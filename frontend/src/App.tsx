@@ -2,6 +2,7 @@ import { useEffect, useRef, useState } from 'react'
 import { Activity, AlertTriangle, ArrowUpRight, Bell, CheckCircle2, ChevronDown, Clock3, FileVideo, Fingerprint, LayoutDashboard, Menu, Play, Scan, Shield, ShieldAlert, UploadCloud, Video, X } from 'lucide-react'
 
 type Phase = 'idle' | 'ready' | 'processing' | 'complete'
+const API_BASE = ((import.meta as ImportMeta & { env: { VITE_API_BASE_URL?: string } }).env.VITE_API_BASE_URL || 'https://vision-api-production-b05ed91d.up.railway.app').replace(/\\/$/, '')
 const formatSize = (bytes: number) => bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(0)} KB` : `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 
 export default function App() {
@@ -9,6 +10,8 @@ export default function App() {
   const [preview, setPreview] = useState('')
   const [phase, setPhase] = useState<Phase>('idle')
   const [progress, setProgress] = useState(0)
+  const [apiMessage, setApiMessage] = useState('')
+  const [apiError, setApiError] = useState('')
   const [dragging, setDragging] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
   const videoRef = useRef<HTMLVideoElement>(null)
@@ -20,19 +23,37 @@ export default function App() {
     if (!picked.type.startsWith('video/')) { alert('Please choose a video file.'); return }
     if (picked.size > 500 * 1024 * 1024) { alert('For this frontend demo, choose a video smaller than 500 MB.'); return }
     if (preview) URL.revokeObjectURL(preview)
-    setFile(picked); setPreview(URL.createObjectURL(picked)); setPhase('ready'); setProgress(0)
+    setFile(picked); setPreview(URL.createObjectURL(picked)); setPhase('ready'); setProgress(0); setApiError(''); setApiMessage('')
   }
-  const analyze = () => {
+  const analyze = async () => {
     if (!file || phase === 'processing') return
-    setPhase('processing'); setProgress(0)
-    let value = 0
-    const timer = window.setInterval(() => {
-      value = Math.min(100, value + Math.floor(Math.random() * 13) + 5)
-      setProgress(value)
-      if (value >= 100) { window.clearInterval(timer); setPhase('complete') }
-    }, 420)
+    setPhase('processing'); setProgress(10); setApiError(''); setApiMessage('')
+    try {
+      const form = new FormData()
+      form.append('file', file)
+      const uploadResponse = await fetch(`${API_BASE}/api/v1/videos`, { method: 'POST', body: form })
+      if (!uploadResponse.ok) {
+        const detail = await uploadResponse.json().catch(() => ({}))
+        throw new Error(detail.detail || `Video upload failed (${uploadResponse.status})`)
+      }
+      const uploaded = await uploadResponse.json() as { id: string; filename: string }
+      setProgress(70)
+      const analysisResponse = await fetch(`${API_BASE}/api/v1/videos/${encodeURIComponent(uploaded.id)}/analysis`, { method: 'POST' })
+      if (!analysisResponse.ok) {
+        const detail = await analysisResponse.json().catch(() => ({}))
+        throw new Error(detail.detail || `Could not create analysis job (${analysisResponse.status})`)
+      }
+      const job = await analysisResponse.json() as { id: string; status: string; message?: string }
+      setProgress(100)
+      setApiMessage(job.message || `Analysis job created: ${job.status}`)
+      setPhase('complete')
+    } catch (error) {
+      setApiError(error instanceof Error ? error.message : 'Could not connect to the Vision API.')
+      setPhase('ready')
+      setProgress(0)
+    }
   }
-  const reset = () => { if (preview) URL.revokeObjectURL(preview); setFile(null); setPreview(''); setPhase('idle'); setProgress(0); if (inputRef.current) inputRef.current.value = '' }
+  const reset = () => { if (preview) URL.revokeObjectURL(preview); setFile(null); setPreview(''); setPhase('idle'); setProgress(0); setApiMessage(''); setApiError(''); if (inputRef.current) inputRef.current.value = '' }
 
   return <div className="app-shell">
     <aside className="sidebar">
@@ -55,7 +76,7 @@ export default function App() {
             {!file ? <div className={`dropzone ${dragging ? 'dragging' : ''}`} onDragOver={e=>{e.preventDefault();setDragging(true)}} onDragLeave={()=>setDragging(false)} onDrop={e=>{e.preventDefault();setDragging(false);chooseFile(e.dataTransfer.files[0])}} onClick={()=>inputRef.current?.click()} role="button" tabIndex={0} onKeyDown={e=>e.key==='Enter'&&inputRef.current?.click()}>
               <input ref={inputRef} type="file" accept="video/*,.mp4,.mov,.avi,.webm" hidden onChange={e=>chooseFile(e.target.files?.[0])}/>
               <div className="upload-icon"><UploadCloud size={25}/></div><h3>Drop your video here</h3><p>or <span>browse files</span> from your computer</p><small>Maximum file size: 500 MB</small>
-            </div> : <div className="selected-file"><div className="file-icon"><FileVideo size={23}/></div><div className="file-info"><strong>{file.name}</strong><span>{formatSize(file.size)} · Ready for preview</span></div><button className="remove-file" onClick={reset} aria-label="Remove video"><X size={17}/></button></div>}
+            </div> : <div className="selected-file"><div className="file-icon"><FileVideo size={23}/></div><div className="file-info"><strong>{file.name}</strong><span>{formatSize(file.size)} · Ready to upload</span></div><button className="remove-file" onClick={reset} aria-label="Remove video"><X size={17}/></button></div>}
             {file && <div className="video-preview"><div className="preview-label"><span>VIDEO PREVIEW</span><span>LOCAL FILE</span></div><video ref={videoRef} src={preview} controls playsInline/><div className="video-foot"><span><CheckCircle2 size={14}/> Video loaded in browser</span><button onClick={()=>inputRef.current?.click()}>Replace video</button><input ref={inputRef} type="file" accept="video/*" hidden onChange={e=>chooseFile(e.target.files?.[0])}/></div></div>}
             <div className="upload-footer"><span><Shield size={14}/> Your selected file stays in this browser preview.</span><span>SECURE BY DESIGN</span></div>
           </section>
@@ -64,9 +85,9 @@ export default function App() {
             <div className="panel-heading"><div><div className="section-kicker">02 / PROCESSING</div><h2>Analysis controls</h2></div><div className="status-tag"><span className={phase==='complete'?'green-dot':''}/>{phase==='processing'?'PROCESSING':phase==='complete'?'COMPLETE':phase==='ready'?'READY':'STANDBY'}</div></div>
             <div className="analysis-intro"><div className="scan-illustration"><Scan size={35}/><span/></div><div><strong>Security intelligence scan</strong><p>Prepare footage for object detection, tracking and event analysis.</p></div></div>
             <div className="capability-list"><div><span className="cap-icon"><Fingerprint size={16}/></span><span>Object identification</span><small>PLANNED</small></div><div><span className="cap-icon"><Activity size={16}/></span><span>Movement tracking</span><small>PLANNED</small></div><div><span className="cap-icon"><ShieldAlert size={16}/></span><span>Threat assessment</span><small>PLANNED</small></div></div>
-            {phase==='processing' || phase==='complete' ? <div className="progress-wrap"><div className="progress-copy"><span>{phase==='complete'?'Demo flow complete':'Preparing demo flow...'}</span><strong>{progress}%</strong></div><div className="progress-track"><i style={{width:`${progress}%`}}/></div><small>This is a visual UI simulation, not AI processing.</small></div> : <div className="ready-hint"><Clock3 size={15}/><span>{file?'Video is ready. Start the demo flow when you are ready.':'Upload a video to enable the analysis flow.'}</span></div>}
+            {phase==='processing' || phase==='complete' ? <div className="progress-wrap"><div className="progress-copy"><span>{phase==='complete'?'Upload and job creation complete':'Uploading video and creating job...'}</span><strong>{progress}%</strong></div><div className="progress-track"><i style={{width:`${progress}%`}}/></div><small>The API accepts the video and creates a job. AI inference is not installed yet.</small></div> : <div className="ready-hint"><Clock3 size={15}/><span>{file?'Video is ready. Start the demo flow when you are ready.':'Upload a video to enable the analysis flow.'}</span></div>}
             <button className="analyze-button" disabled={!file || phase==='processing'} onClick={analyze}><Play size={16} fill="currentColor"/>{phase==='complete'?'Run demo again':'Start analysis'}<ArrowUpRight size={16}/></button>
-            {phase==='complete' && <div className="completion-note"><CheckCircle2 size={16}/> Demo flow finished. Real analysis is not connected yet.</div>}
+            {apiError && <div className="completion-note error-note"><AlertTriangle size={16}/> {apiError}</div>}{phase==='complete' && <div className="completion-note"><CheckCircle2 size={16}/> {apiMessage || 'Video uploaded and analysis job created.'}</div>}
           </section>
         </div>
 
