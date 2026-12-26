@@ -37,9 +37,9 @@ References:
 - One bounded, single-consumer analysis worker. Inference runs in a worker thread rather than blocking the ASGI event loop.
 - Restart recovery: queued and interrupted processing jobs are reset, partial detections are discarded, and jobs are requeued. Legacy placeholder jobs are marked failed with a clear message.
 - Queue capacity is enforced before job creation; overload returns HTTP 429 with Retry-After.
-- Video sampling defaults to two frames per second (0.5-second intervals), capped at 240 sampled frames. Long clips are sampled more sparsely as needed to respect the cap; the returned summary reports the actual interval used.
+- Video sampling defaults to four frames per second (0.25-second intervals), capped at 360 sampled frames. Long clips are sampled more sparsely as needed to respect the cap; the returned summary reports the actual interval used.
 - Detection rows store class, confidence, frame timestamp, normalised bounding box and a per-analysis tracking ID.
-- ByteTrack-style tracking uses a Kalman motion model, class-aware Hungarian assignment, and two-stage high-/low-confidence matching. Low-confidence detections can recover existing tracks but cannot start new IDs. Tracks are retained for up to two seconds without a match.
+- ByteTrack-style tracking uses a Kalman motion model, class-aware Hungarian assignment, and two-stage high-/low-confidence matching. Low-confidence detections can recover existing tracks but cannot start new IDs. Tracks are retained for up to three seconds without a match, subject to motion and size gating.
 - Analysis responses include `tracking_id` per tracked observation, `tracked_entities` (unique IDs created), and `tracking_model` in the summary; annotated preview labels include the track ID.
 - Results include progress, per-class counts, detections, an annotated-frame preview, and a full-length annotated MP4.
 - The annotated MP4 is rendered at the source video's frame rate. Track boxes are linearly interpolated between sampled ByteTrack observations and drawn on every rendered frame; the detector itself still runs only at the configured sampling interval.
@@ -51,7 +51,7 @@ References:
 
 ## Multi-object tracking
 
-Tracking currently runs on the same sampled frames as detection. The implementation is ByteTrack-style: Kalman prediction, class gating, Hungarian assignment, and separate high-/low-score association passes. Low-score detections may maintain an existing track but cannot initiate a new identity. IDs are unique within one analysis job, not across separate uploads. This is not appearance-based re-identification and can still lose identity when objects move too far between samples, overlap heavily, or remain occluded beyond the two-second track buffer. Sampling defaults to 0.5 seconds (two analysed frames per second), with a 240-frame cap; longer clips are sampled less frequently to stay within the cap. The full annotated MP4 draws only confirmed tracks with at least two observations at or above 45% confidence by default. Lower-confidence matches remain available to ByteTrack internally but are not drawn. The renderer interpolates between confident observations only when the gap is at most 1.25 seconds by default; these are estimated intermediate positions, not per-frame detector outputs. Preview frames use the same confirmed-track filter. Fast acceleration, sharp turns, crowded overlaps or long occlusions can therefore make boxes drift between samples. Higher-rate detection and appearance-based re-identification may be needed for more demanding footage.
+Tracking runs on the sampled detection frames. The tracker uses Kalman constant-velocity prediction, class gating, bounding-box size gating, Mahalanobis centre-distance gating, explicit unmatched assignments and two-stage high-/low-score Hungarian association. A low-score detection can maintain an existing track but cannot create a new identity. New IDs are created only from detections at or above 35% confidence. Tracks remain eligible for matching for up to three seconds after a missed observation. IDs are unique within one analysis job, not across separate uploads. This is not appearance-based re-identification; severe occlusion, visually similar adjacent cars or movement outside the motion gate can still cause an ID switch. Sampling defaults to 0.25 seconds (four analysed frames per second), with a 360-frame cap; longer clips are sampled less frequently to stay within the cap. The renderer confirms a track after at least two matched observations, including at least one detection at or above 35% confidence. Once confirmed, matched observations down to 10% confidence are retained for display, which reduces label flicker when detector confidence temporarily dips. The renderer interpolates between observations only when the gap is at most 1.25 seconds by default; these are estimated positions, not per-frame detector outputs. Large gaps are deliberately left unlabelled rather than drawing a stale box across the scene.
 
 ## API
 
@@ -76,14 +76,17 @@ Optional environment variables:
 - VISION_MODEL_PATH
 - VISION_DETECTION_CONFIDENCE (default 0.35)
 - VISION_DETECTION_NMS (default 0.45)
-- VISION_FRAME_INTERVAL_SECONDS (default 0.5)
-- VISION_MAX_ANALYSIS_FRAMES (default 240)
+- VISION_FRAME_INTERVAL_SECONDS (default 0.25)
+- VISION_MAX_ANALYSIS_FRAMES (default 360)
 - VISION_TRACK_HIGH_THRESHOLD (default 0.35)
 - VISION_TRACK_LOW_THRESHOLD (default 0.10)
 - VISION_TRACK_MATCH_IOU (default 0.08)
-- VISION_TRACK_BUFFER_SECONDS (default 2.0)
-- VISION_ANNOTATION_CONFIDENCE (default 0.45; export/display threshold)
-- VISION_ANNOTATION_MIN_OBSERVATIONS (default 2; minimum confident hits per track)
+- VISION_TRACK_BUFFER_SECONDS (default 3.0)
+- VISION_TRACK_MAHALANOBIS_GATE (default 7.0; motion-distance gate)
+- VISION_TRACK_MAX_SIZE_RATIO (default 2.5; per-match box-size gate)
+- VISION_ANNOTATION_CONFIDENCE (default 0.35; at least one confirming detection per track)
+- VISION_TRACK_VISIBLE_CONFIDENCE (default 0.10; retain matched detections after track confirmation)
+- VISION_ANNOTATION_MIN_OBSERVATIONS (default 2; minimum matched observations per track)
 - VISION_ANNOTATION_MAX_GAP_SECONDS (default 1.25; maximum gap bridged by interpolated boxes)
 - VISION_MAX_DETECTIONS_PER_FRAME (default 50)
 - VISION_INFERENCE_THREADS (default 2)
