@@ -51,7 +51,7 @@ References:
 
 ## Multi-object tracking
 
-Tracking currently runs on the same sampled frames as detection. The implementation is ByteTrack-style: Kalman prediction, class gating, Hungarian assignment, and separate high-/low-score association passes. Low-score detections may maintain an existing track but cannot initiate a new identity. IDs are unique within one analysis job, not across separate uploads. This is not appearance-based re-identification and can still lose identity when objects move too far between samples, overlap heavily, or remain occluded beyond the two-second track buffer. Sampling defaults to 0.5 seconds (two analysed frames per second), with a 240-frame cap; longer clips are sampled less frequently to stay within the cap. The full annotated MP4 fills the gaps between sampled observations using linear box interpolation; these are estimated intermediate positions, not per-frame detector outputs. Fast acceleration, sharp turns, crowded overlaps or long occlusions can therefore make boxes drift between samples. Higher-rate detection and appearance-based re-identification may be needed for more demanding footage.
+Tracking currently runs on the same sampled frames as detection. The implementation is ByteTrack-style: Kalman prediction, class gating, Hungarian assignment, and separate high-/low-score association passes. Low-score detections may maintain an existing track but cannot initiate a new identity. IDs are unique within one analysis job, not across separate uploads. This is not appearance-based re-identification and can still lose identity when objects move too far between samples, overlap heavily, or remain occluded beyond the two-second track buffer. Sampling defaults to 0.5 seconds (two analysed frames per second), with a 240-frame cap; longer clips are sampled less frequently to stay within the cap. The full annotated MP4 draws only confirmed tracks with at least two observations at or above 45% confidence by default. Lower-confidence matches remain available to ByteTrack internally but are not drawn. The renderer interpolates between confident observations only when the gap is at most 1.25 seconds by default; these are estimated intermediate positions, not per-frame detector outputs. Preview frames use the same confirmed-track filter. Fast acceleration, sharp turns, crowded overlaps or long occlusions can therefore make boxes drift between samples. Higher-rate detection and appearance-based re-identification may be needed for more demanding footage.
 
 ## API
 
@@ -82,6 +82,9 @@ Optional environment variables:
 - VISION_TRACK_LOW_THRESHOLD (default 0.10)
 - VISION_TRACK_MATCH_IOU (default 0.08)
 - VISION_TRACK_BUFFER_SECONDS (default 2.0)
+- VISION_ANNOTATION_CONFIDENCE (default 0.45; export/display threshold)
+- VISION_ANNOTATION_MIN_OBSERVATIONS (default 2; minimum confident hits per track)
+- VISION_ANNOTATION_MAX_GAP_SECONDS (default 1.25; maximum gap bridged by interpolated boxes)
 - VISION_MAX_DETECTIONS_PER_FRAME (default 50)
 - VISION_INFERENCE_THREADS (default 2)
 - VISION_MAX_ACTIVE_ANALYSIS_JOBS (default 8)
