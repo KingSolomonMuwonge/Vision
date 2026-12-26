@@ -6,6 +6,7 @@ import unittest
 from app.services.object_reidentification import (
     reconcile_object_tracklets,
     verify_tracklets_against_profile_registry,
+    _tracklet_match,
 )
 
 
@@ -314,6 +315,16 @@ class ObjectReIdentificationTests(unittest.TestCase):
         self.assertEqual(mapping[2], 2)
         self.assertEqual(metadata[2]["identity_status"], "provisional")
         self.assertEqual(diagnostics["decisions"][1]["decision"], "provisional")
+
+    def test_conflicting_high_confidence_vehicle_make_blocks_match(self) -> None:
+        first = [observation(0, 20, embedding=descriptor(4)), observation(1, 21, embedding=descriptor(4)), observation(2, 22, embedding=descriptor(4))]
+        second = [observation(4, 23, embedding=descriptor(4)), observation(5, 24, embedding=descriptor(4)), observation(6, 25, embedding=descriptor(4))]
+        for item in first:
+            item["vehicle_recognition"] = {"make": "Toyota", "make_confidence": 0.95}
+        for item in second:
+            item["vehicle_recognition"] = {"make": "Honda", "make_confidence": 0.96}
+        self.assertIsNone(_tracklet_match(first, second, 10))
+
 
 if __name__ == "__main__":
     unittest.main()

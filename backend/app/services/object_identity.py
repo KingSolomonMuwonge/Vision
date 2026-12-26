@@ -250,6 +250,41 @@ def build_object_identity_profiles(
             f"{aspect_ratio:.2f}:1 bounding-box ratio"
             if aspect_ratio else f"{dominant_color.title()} appearance · shape unclear"
         )
+
+        vehicle_observations = [
+            item.get("vehicle_recognition", {})
+            for item in observations
+            if item.get("vehicle_recognition", {}).get("make")
+            or item.get("vehicle_recognition", {}).get("model")
+        ]
+        make_votes = Counter(
+            str(item["make"]) for item in vehicle_observations
+            if item.get("make") and float(item.get("make_confidence", 0.0)) >= 0.35
+        )
+        model_votes = Counter(
+            str(item["model"]) for item in vehicle_observations
+            if item.get("model") and float(item.get("model_confidence", 0.0)) >= 0.25
+        )
+        vehicle_make = make_votes.most_common(1)[0][0] if make_votes else None
+        vehicle_model = model_votes.most_common(1)[0][0] if model_votes else None
+        make_confidence_values = [
+            float(item.get("make_confidence", 0.0)) for item in vehicle_observations
+            if item.get("make") == vehicle_make
+        ]
+        model_confidence_values = [
+            float(item.get("model_confidence", 0.0)) for item in vehicle_observations
+            if item.get("model") == vehicle_model
+        ]
+        vehicle_dino_vectors = [
+            item.get("vehicle_dino_embedding") for item in observations
+            if item.get("vehicle_dino_embedding")
+        ]
+        vehicle_profile_confidence = (
+            round(float(sum(make_confidence_values) / len(make_confidence_values)), 3)
+            if make_confidence_values else 0.0
+        )
+        vehicle_make_consistency = round(make_votes[vehicle_make] / len(vehicle_observations), 3) if vehicle_make and vehicle_observations else 0.0
+        vehicle_model_consistency = round(model_votes[vehicle_model] / len(vehicle_observations), 3) if vehicle_model and vehicle_observations else 0.0
         profiles.append({
             "tracking_id": int(tracking_id),
             "object_id": str(metadata.get("object_id", f"OBJ-{sequence:04d}")),
@@ -274,6 +309,15 @@ def build_object_identity_profiles(
             "relative_size_percent": round(relative_size_percent, 3),
             "relative_size_label": relative_size_label,
             "visual_summary": visual_summary,
+            "vehicle_make": vehicle_make,
+            "vehicle_model": vehicle_model,
+            "vehicle_make_confidence": vehicle_profile_confidence,
+            "vehicle_model_confidence": round(float(sum(model_confidence_values) / len(model_confidence_values)), 3) if model_confidence_values else 0.0,
+            "vehicle_make_consistency": vehicle_make_consistency,
+            "vehicle_model_consistency": vehicle_model_consistency,
+            "vehicle_recognition_model": "VehicleDINO INT8" if vehicle_observations else None,
+            "vehicle_recognition_observations": len(vehicle_observations),
+            "vehicle_reid_embedding_samples": len(vehicle_dino_vectors),
             "sample_frame_number": int(best_observation["frame_number"]),
             "path": path_points,
             "identification_scope": "This video only",

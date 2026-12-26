@@ -33,6 +33,7 @@ from app.services.object_identity import (
     save_track_thumbnail,
 )
 from app.services.reid_features import ReIdFeatureExtractor
+from app.services.vehicle_recognition import VehicleDINORecognizer
 from app.services.camera_motion import CameraMotionCompensator, estimate_camera_motion
 from app.services.object_reidentification import verify_tracklets_against_profile_registry
 
@@ -163,6 +164,11 @@ def _run_job(job_id: str) -> None:
         previous_frame = None
         previous_detections: list[dict] = []
         reid_extractor = ReIdFeatureExtractor()
+        vehicle_recognizer = VehicleDINORecognizer()
+        vehicle_dino_samples: Counter[int] = Counter()
+        vehicle_dino_total = 0
+        max_vehicle_dino_samples_per_track = max(1, int(os.getenv('VISION_VEHICLE_DINO_MAX_SAMPLES_PER_TRACK', '3')))
+        max_vehicle_dino_inferences = max(1, int(os.getenv('VISION_VEHICLE_DINO_MAX_INFERENCES', '120')))
         last_reid_frame: dict[int, int] = {}
         reid_sample_count: Counter[int] = Counter()
         # Spread up to twelve appearance samples across the clip so a long
@@ -226,6 +232,16 @@ def _run_job(job_id: str) -> None:
                     "embedding_model": None,
                     "colour_histogram": [],
                 }
+                vehicle_features = None
+                if (
+                    str(item["class_name"]).casefold() in {"car", "bus", "truck"}
+                    and vehicle_dino_samples[tracking_id] < max_vehicle_dino_samples_per_track
+                    and vehicle_dino_total < max_vehicle_dino_inferences
+                    and float(item["confidence"]) >= max(0.25, LOW_SCORE_THRESHOLD + 0.12)
+                ):
+                    vehicle_features = vehicle_recognizer.extract(frame, box)
+                    vehicle_dino_samples[tracking_id] += 1
+                    vehicle_dino_total += 1
                 last_feature_frame = last_reid_frame.get(tracking_id)
                 should_extract_embedding = (
                     float(item["confidence"]) >= max(0.20, LOW_SCORE_THRESHOLD + 0.10)
@@ -261,6 +277,8 @@ def _run_job(job_id: str) -> None:
                     "reid_embedding": identity_features.get("embedding"),
                     "embedding_model": identity_features.get("embedding_model"),
                     "colour_histogram": identity_features.get("colour_histogram", []),
+                    "vehicle_recognition": vehicle_features or {},
+                    "vehicle_dino_embedding": (vehicle_features or {}).get("reid_embedding"),
                 })
 
             previous_frame = frame.copy()
@@ -478,6 +496,12 @@ def _run_job(job_id: str) -> None:
             "merged_track_fragments": merged_track_fragments,
             "identity_engine": "sequential profile registry + OSNet vehicle/person ReID + camera-motion compensation + multi-cue verification",
             "identity_registry": identity_registry_diagnostics,
+            "vehicle_recognition": {
+                **vehicle_recognizer.status(),
+                "sampled_vehicle_crops": vehicle_dino_total,
+                "max_samples_per_track": max_vehicle_dino_samples_per_track,
+                "max_inferences_per_video": max_vehicle_dino_inferences,
+            },
             "camera_motion_compensation": {
                 "accepted_transforms": camera_compensator.accepted_transforms,
                 "last_inlier_ratio": round(camera_compensator.last_transform_quality, 3),

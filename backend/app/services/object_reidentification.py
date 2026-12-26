@@ -43,10 +43,10 @@ def _cosine(first: object, second: object) -> float | None:
     return float(np.clip(np.dot(a, b), -1.0, 1.0))
 
 
-def _embedding_samples(observations: list[dict]) -> list[dict]:
+def _embedding_samples(observations: list[dict], field: str = "reid_embedding") -> list[dict]:
     samples = []
     for item in observations:
-        vector = _unit_vector(item.get("reid_embedding"))
+        vector = _unit_vector(item.get(field))
         if vector is None:
             continue
         samples.append({
@@ -58,8 +58,8 @@ def _embedding_samples(observations: list[dict]) -> list[dict]:
     return samples[:8]
 
 
-def _embedding_similarity(first: list[dict], second: list[dict]) -> float | None:
-    a, b = _embedding_samples(first), _embedding_samples(second)
+def _embedding_similarity(first: list[dict], second: list[dict], field: str = "reid_embedding") -> float | None:
+    a, b = _embedding_samples(first, field), _embedding_samples(second, field)
     if not a or not b:
         return None
     similarities = []
@@ -260,6 +260,31 @@ def _same_frame_conflict(first: list[dict], second: list[dict]) -> tuple[bool, f
     return not (best_similarity >= SAME_FRAME_DUPLICATE_THRESHOLD and best_overlap >= 0.86), best_similarity
 
 
+def _vehicle_attributes_conflict(first: list[dict], second: list[dict]) -> bool:
+    """Reject only repeated, high-confidence specialist attribute disagreement."""
+    def stable_value(items: list[dict], key: str, confidence_key: str, threshold: float):
+        votes = []
+        for item in items:
+            attributes = item.get("vehicle_recognition") or {}
+            value = attributes.get(key)
+            confidence = float(attributes.get(confidence_key, 0.0) or 0.0)
+            if value and confidence >= threshold:
+                votes.append(str(value).strip().casefold())
+        if len(votes) < 2:
+            return None
+        counts = Counter(votes)
+        value, count = counts.most_common(1)[0]
+        return value if count >= 2 and count / len(votes) >= 0.67 else None
+
+    first_make = stable_value(first, "make", "make_confidence", 0.75)
+    second_make = stable_value(second, "make", "make_confidence", 0.75)
+    if first_make and second_make and first_make != second_make:
+        return True
+    first_model = stable_value(first, "model", "model_confidence", 0.70)
+    second_model = stable_value(second, "model", "model_confidence", 0.70)
+    return bool(first_model and second_model and first_model != second_model)
+
+
 def _tracklet_match(
     first: list[dict],
     second: list[dict],
@@ -281,10 +306,23 @@ def _tracklet_match(
         return None
 
     conflict, simultaneous_similarity = _same_frame_conflict(first, second)
-    if conflict:
+    if conflict or (first_class == "road_vehicle" and _vehicle_attributes_conflict(first, second)):
         return None
 
-    embedding_score = _embedding_similarity(first, second)
+    osnet_score = _embedding_similarity(first, second)
+    vehicle_dino_score = _embedding_similarity(first, second, "vehicle_dino_embedding")
+    if osnet_score is not None:
+        embedding_score = osnet_score
+        embedding_basis = (
+            f"OSNet ReID + VehicleDINO corroboration ({vehicle_dino_score:.2f})"
+            if vehicle_dino_score is not None else "OSNet ReID"
+        )
+    elif vehicle_dino_score is not None and vehicle_dino_score >= 0.92:
+        embedding_score = vehicle_dino_score
+        embedding_basis = "high-confidence VehicleDINO ReID"
+    else:
+        embedding_score = None
+        embedding_basis = "no calibrated ReID embedding"
     histogram_score = _histogram_similarity(first, second)
     first_colour, first_colour_quality = _stable_colour(first)
     second_colour, second_colour_quality = _stable_colour(second)
@@ -326,7 +364,7 @@ def _tracklet_match(
         score += 0.16 * max(0.0, 1.0 - min(trajectory_distance, 1.0))
         if simultaneous_similarity:
             score = max(score, 0.94)
-        return float(score), f"{first_class} ReID embedding + colour + motion"
+        return float(score), f"{first_class} {embedding_basis} + colour + motion"
 
     # Without a learned embedding, only person/road-vehicle tracklets have a
     # conservative short-gap fallback. Other COCO classes stay separate until
@@ -512,15 +550,21 @@ def verify_tracklets_against_profile_registry(
                 family_b = class_family(str(candidate[0].get("class_name", "object")))
                 if family_a == family_b:
                     appearance_score = _embedding_similarity(existing, candidate)
+                    vehicle_dino_score = _embedding_similarity(existing, candidate, "vehicle_dino_embedding")
                     histogram_score = _histogram_similarity(existing, candidate)
                     threshold = VEHICLE_EMBEDDING_THRESHOLD if family_a == "road_vehicle" else PERSON_EMBEDDING_THRESHOLD
-                    if appearance_score is not None and appearance_score >= threshold - 0.08:
+                    if (
+                        (appearance_score is not None and appearance_score >= threshold - 0.08)
+                        or (family_a == "road_vehicle" and vehicle_dino_score is not None and vehicle_dino_score >= 0.84)
+                    ):
                         borderline = True
                         comparisons.append({
                             "object_id": profile["object_id"],
                             "score": round(float(appearance_score), 3),
                             "decision": "uncertain",
                             "reason": "appearance is close but motion or secondary evidence did not pass",
+                            "vehicle_dino_similarity": round(float(vehicle_dino_score), 3) if vehicle_dino_score is not None else None,
+                            "vehicle_dino_similarity": round(float(vehicle_dino_score), 3) if vehicle_dino_score is not None else None,
                         })
                     elif histogram_score is not None and histogram_score >= 0.88:
                         borderline = True
