@@ -41,6 +41,31 @@ class ByteTrackTests(unittest.TestCase):
         self.assertEqual(first[0]["tracking_id"], recovered[0]["tracking_id"])
         self.assertEqual(tracker.tracked_entity_count, 1)
 
+
+    def test_confidence_can_fall_as_vehicle_moves_without_losing_its_identity(self) -> None:
+        tracker = ByteTrack()
+        observations = [
+            tracker.update([detection(10, 10, 50, 80, class_id=2, confidence=0.92)], delta_seconds=0.25),
+            tracker.update([detection(16, 10, 56, 80, class_id=2, confidence=0.08)], delta_seconds=0.25),
+            tracker.update([detection(22, 10, 62, 80, class_id=2, confidence=0.035)], delta_seconds=0.25),
+            tracker.update([detection(28, 10, 68, 80, class_id=2, confidence=0.015)], delta_seconds=0.25),
+        ]
+        track_ids = [frame[0]["tracking_id"] for frame in observations]
+        self.assertEqual(len(set(track_ids)), 1)
+        self.assertEqual(tracker.tracked_entity_count, 1)
+        self.assertTrue(all(frame[0]["class_name"] == "car" for frame in observations))
+
+    def test_weak_misclassification_keeps_established_vehicle_class(self) -> None:
+        tracker = ByteTrack()
+        first = tracker.update([
+            detection(10, 10, 50, 80, class_id=2, confidence=0.90)
+        ])
+        weak = detection(13, 10, 53, 80, class_id=0, confidence=0.08)
+        second = tracker.update([weak], delta_seconds=0.25)
+        self.assertEqual(first[0]["tracking_id"], second[0]["tracking_id"])
+        self.assertEqual(second[0]["class_id"], 2)
+        self.assertEqual(second[0]["class_name"], "car")
+
     def test_low_confidence_detection_does_not_start_new_track(self) -> None:
         tracker = ByteTrack()
         self.assertEqual(tracker.update([detection(10, 10, 50, 80, confidence=0.2)]), [])
