@@ -20,6 +20,7 @@ from app.services.annotated_video import (
     MAX_INTERPOLATION_GAP_SECONDS,
     MIN_TRACK_OBSERVATIONS,
     filter_renderable_tracks,
+    interpolate_track_boxes,
     render_annotated_video,
 )
 from app.services.database import DATA_DIR, get_connection
@@ -224,14 +225,6 @@ def _run_job(job_id: str) -> None:
                         rows,
                     )
 
-                preview_detections = [
-                    item for item in detections
-                    if float(item.get("confidence", 0.0)) >= ANNOTATION_CONFIDENCE_THRESHOLD
-                ]
-                if preview_detections and preview_path is None:
-                    preview_path = DATA_DIR / "analysis" / job_id / "preview.jpg"
-                    _draw_preview(frame, preview_detections, preview_path)
-
                 processed_frames += 1
                 total_detections += len(detections)
                 progress = min(99.0, processed_frames / max(planned_frames, 1) * 100.0)
@@ -266,6 +259,25 @@ def _run_job(job_id: str) -> None:
             minimum_observations=MIN_TRACK_OBSERVATIONS,
         )
         annotated_tracks = len(renderable_tracks)
+
+        # Build the single-frame preview from the same confirmed-track policy
+        # as the full MP4, rather than exposing a one-off or weak detection.
+        if renderable_tracks:
+            preview_frame_number = min(
+                int(observations[0]["frame_number"])
+                for observations in renderable_tracks.values()
+            )
+            capture.set(cv2.CAP_PROP_POS_FRAMES, preview_frame_number)
+            preview_ok, preview_frame = capture.read()
+            if preview_ok and preview_frame is not None:
+                preview_boxes = interpolate_track_boxes(
+                    renderable_tracks,
+                    preview_frame_number,
+                )
+                if preview_boxes:
+                    preview_path = DATA_DIR / "analysis" / job_id / "preview.jpg"
+                    _draw_preview(preview_frame, preview_boxes, preview_path)
+
         source_size_bytes = video_path.stat().st_size
         minimum_free_bytes = int(source_size_bytes * 2.0) + 32 * 1024 * 1024
         free_bytes = shutil.disk_usage(DATA_DIR).free
@@ -366,6 +378,7 @@ def _run_job(job_id: str) -> None:
                 )
             ),
             annotated_video_path=str(annotated_video_path) if annotated_video_path else None,
+            preview_path=str(preview_path) if preview_path else None,
             error=None,
             completed_at=_now(),
         )
