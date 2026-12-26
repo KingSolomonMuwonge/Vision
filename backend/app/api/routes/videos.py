@@ -71,21 +71,22 @@ def _read_analysis_job(job_id: str) -> AnalysisJobRead:
                       confidence, x1, y1, x2, y2
                FROM object_detections
                WHERE job_id = ?
+                 AND confidence >= ?
                  AND tracking_id IN (
                      SELECT tracking_id
                      FROM object_detections
                      WHERE job_id = ?
                      GROUP BY tracking_id
-                     HAVING COUNT(*) >= ?
-                        AND MAX(CASE WHEN confidence >= ? THEN 1 ELSE 0 END) = 1
+                     HAVING SUM(CASE WHEN confidence >= ? THEN 1 ELSE 0 END) >= ?
                  )
                ORDER BY timestamp_seconds ASC, confidence DESC
                LIMIT ?""",
             (
                 job_id,
-                job_id,
-                MIN_TRACK_OBSERVATIONS,
                 ANNOTATION_CONFIDENCE_THRESHOLD,
+                job_id,
+                ANNOTATION_CONFIDENCE_THRESHOLD,
+                MIN_TRACK_OBSERVATIONS,
                 MAX_RETURNED_DETECTIONS,
             ),
         ).fetchall()
