@@ -15,7 +15,13 @@ from uuid import uuid4
 
 import cv2
 
-from app.services.annotated_video import render_annotated_video
+from app.services.annotated_video import (
+    ANNOTATION_CONFIDENCE_THRESHOLD,
+    MAX_INTERPOLATION_GAP_SECONDS,
+    MIN_TRACK_OBSERVATIONS,
+    filter_renderable_tracks,
+    render_annotated_video,
+)
 from app.services.database import DATA_DIR, get_connection
 from app.services.object_detection import detect_objects
 from app.services.object_tracking import ByteTrack, LOW_SCORE_THRESHOLD
@@ -218,9 +224,13 @@ def _run_job(job_id: str) -> None:
                         rows,
                     )
 
-                if detections and preview_path is None:
+                preview_detections = [
+                    item for item in detections
+                    if float(item.get("confidence", 0.0)) >= ANNOTATION_CONFIDENCE_THRESHOLD
+                ]
+                if preview_detections and preview_path is None:
                     preview_path = DATA_DIR / "analysis" / job_id / "preview.jpg"
-                    _draw_preview(frame, detections, preview_path)
+                    _draw_preview(frame, preview_detections, preview_path)
 
                 processed_frames += 1
                 total_detections += len(detections)
@@ -250,6 +260,12 @@ def _run_job(job_id: str) -> None:
 
         annotated_video_path: Path | None = None
         annotated_video_warning: str | None = None
+        renderable_tracks = filter_renderable_tracks(
+            track_history,
+            confidence_threshold=ANNOTATION_CONFIDENCE_THRESHOLD,
+            minimum_observations=MIN_TRACK_OBSERVATIONS,
+        )
+        annotated_tracks = len(renderable_tracks)
         source_size_bytes = video_path.stat().st_size
         minimum_free_bytes = int(source_size_bytes * 2.0) + 32 * 1024 * 1024
         free_bytes = shutil.disk_usage(DATA_DIR).free
@@ -284,6 +300,9 @@ def _run_job(job_id: str) -> None:
                     output_path,
                     track_history,
                     progress_callback=report_render_progress,
+                    confidence_threshold=ANNOTATION_CONFIDENCE_THRESHOLD,
+                    minimum_observations=MIN_TRACK_OBSERVATIONS,
+                    max_interpolation_gap_seconds=MAX_INTERPOLATION_GAP_SECONDS,
                 )
                 logger.info(
                     "Rendered annotated video for job %s: %s frames, %s tracked IDs",
@@ -302,6 +321,9 @@ def _run_job(job_id: str) -> None:
             "tracked_entities": tracker.tracked_entity_count,
             "tracking_model": "ByteTrack-style Kalman + two-stage association",
             "annotated_video_frames": rendered_frame_count if annotated_video_path else 0,
+            "annotated_tracks": annotated_tracks if annotated_video_path else 0,
+            "annotation_confidence_threshold": ANNOTATION_CONFIDENCE_THRESHOLD,
+            "annotation_min_observations": MIN_TRACK_OBSERVATIONS,
             "annotated_video_warning": annotated_video_warning,
             "duration_seconds": round(duration_seconds, 2) if duration_seconds is not None else 0.0,
             "objects_by_class": dict(summary_counts.most_common()),
