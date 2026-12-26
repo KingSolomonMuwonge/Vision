@@ -41,14 +41,17 @@ References:
 - Detection rows store class, confidence, frame timestamp, normalised bounding box and a per-analysis tracking ID.
 - ByteTrack-style tracking uses a Kalman motion model, class-aware Hungarian assignment, and two-stage high-/low-confidence matching. Low-confidence detections can recover existing tracks but cannot start new IDs. Tracks are retained for up to two seconds without a match.
 - Analysis responses include `tracking_id` per tracked observation, `tracked_entities` (unique IDs created), and `tracking_model` in the summary; annotated preview labels include the track ID.
-- Results include progress, per-class counts, detections and an annotated-frame preview.
+- Results include progress, per-class counts, detections, an annotated-frame preview, and a full-length annotated MP4.
+- The annotated MP4 is rendered at the source video's frame rate. Track boxes are linearly interpolated between sampled ByteTrack observations and drawn on every rendered frame; the detector itself still runs only at the configured sampling interval.
+- FFmpeg encodes H.264 video with fast-start metadata and muxes the original audio when present. The API exposes separate inline playback and download endpoints.
+- Annotated-video rendering checks free space before creating intermediate and final copies. If storage or encoding prevents rendering, the detection result remains available and the job summary reports `annotated_video_warning`.
 - Truncated or corrupt videos produce a partial result rather than a misleading complete result.
 - SQLite lock/busy writes are retried before a job is marked failed.
 - The browser retries chunk uploads and status checks, cancels stale work when replacing a video, and stores job IDs in localStorage so status polling can be resumed after refresh.
 
 ## Multi-object tracking
 
-Tracking currently runs on the same sampled frames as detection. The implementation is ByteTrack-style: Kalman prediction, class gating, Hungarian assignment, and separate high-/low-score association passes. Low-score detections may maintain an existing track but cannot initiate a new identity. IDs are unique within one analysis job, not across separate uploads. This is not appearance-based re-identification and can still lose identity when objects move too far between samples, overlap heavily, or remain occluded beyond the two-second track buffer. Sampling defaults to 0.5 seconds (two analysed frames per second), with a 240-frame cap; longer clips are sampled less frequently to stay within the cap. A full annotated-video pipeline will need higher frame-rate processing and separate CPU/storage profiling.
+Tracking currently runs on the same sampled frames as detection. The implementation is ByteTrack-style: Kalman prediction, class gating, Hungarian assignment, and separate high-/low-score association passes. Low-score detections may maintain an existing track but cannot initiate a new identity. IDs are unique within one analysis job, not across separate uploads. This is not appearance-based re-identification and can still lose identity when objects move too far between samples, overlap heavily, or remain occluded beyond the two-second track buffer. Sampling defaults to 0.5 seconds (two analysed frames per second), with a 240-frame cap; longer clips are sampled less frequently to stay within the cap. The full annotated MP4 fills the gaps between sampled observations using linear box interpolation; these are estimated intermediate positions, not per-frame detector outputs. Fast acceleration, sharp turns, crowded overlaps or long occlusions can therefore make boxes drift between samples. Higher-rate detection and appearance-based re-identification may be needed for more demanding footage.
 
 ## API
 
@@ -58,7 +61,8 @@ Chunked browser upload:
 3. POST /api/v1/videos/uploads/{upload_id}/complete.
 4. POST /api/v1/videos/{video_id}/analysis.
 5. Poll GET /api/v1/videos/jobs/{job_id}.
-6. Fetch the annotated frame from preview_url.
+6. Fetch the annotated frame from `preview_url` or play the complete clip from `annotated_video_url`.
+7. Download the rendered MP4 from `annotated_video_download_url`.
 
 The legacy multipart POST /api/v1/videos endpoint remains available for API clients.
 
