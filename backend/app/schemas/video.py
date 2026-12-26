@@ -44,14 +44,13 @@ class AnalysisSummary(BaseModel):
     tracking_model: str = "ByteTrack"
     annotated_video_frames: int = 0
     annotated_tracks: int = 0
-    annotation_confidence_threshold: float = 0.35
-    annotation_visible_confidence_threshold: float = 0.35
+    annotation_confidence_threshold: float = 0.45
     annotation_min_observations: int = 2
     annotated_video_warning: str | None = None
     duration_seconds: float = 0.0
     objects_by_class: dict[str, int] = Field(default_factory=dict)
     model: str = "YOLOX-Nano (COCO)"
-    sampling_interval_seconds: float = 0.25
+    sampling_interval_seconds: float = 1.0
     warning: str | None = None
 
 

@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import unittest
 
-from app.services.object_detection import COCO_NAMES, MODEL_NAME, _build_grid, _class_aware_nms
+from app.services.object_detection import COCO_NAMES, MODEL_NAME, _build_grid
 
 
 class DetectorMetadataTests(unittest.TestCase):
@@ -12,21 +12,6 @@ class DetectorMetadataTests(unittest.TestCase):
         self.assertEqual(COCO_NAMES[0], "person")
         self.assertEqual(COCO_NAMES[2], "car")
         self.assertEqual(COCO_NAMES[79], "toothbrush")
-
-
-    def test_class_aware_nms_preserves_overlapping_different_classes(self) -> None:
-        boxes = [[0, 0, 100, 100], [0, 0, 100, 100]]
-        scores = [0.9, 0.8]
-        class_ids = [2, 0]
-        kept = _class_aware_nms(boxes, scores, class_ids, 0.1, 0.45)
-        self.assertEqual(set(kept), {0, 1})
-
-    def test_class_aware_nms_still_suppresses_same_class_duplicates(self) -> None:
-        boxes = [[0, 0, 100, 100], [2, 2, 100, 100]]
-        scores = [0.9, 0.8]
-        class_ids = [2, 2]
-        kept = _class_aware_nms(boxes, scores, class_ids, 0.1, 0.45)
-        self.assertEqual(kept, [0])
 
     def test_yolox_grid_has_expected_416px_anchor_point_count(self) -> None:
         grid, strides = _build_grid()

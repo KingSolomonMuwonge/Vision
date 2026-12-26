@@ -25,11 +25,7 @@ from app.services.analysis_queue import (
     enqueue_analysis_job,
     worker_is_running,
 )
-from app.services.annotated_video import (
-    ANNOTATION_CONFIDENCE_THRESHOLD,
-    TRACK_VISIBLE_CONFIDENCE_THRESHOLD,
-    MIN_TRACK_OBSERVATIONS,
-)
+from app.services.annotated_video import ANNOTATION_CONFIDENCE_THRESHOLD, MIN_TRACK_OBSERVATIONS
 from app.services.database import DATA_DIR, cleanup_stale_upload_sessions, count_active_analysis_jobs, get_connection
 
 router = APIRouter(prefix="/videos", tags=["videos"])
@@ -76,17 +72,17 @@ def _read_analysis_job(job_id: str) -> AnalysisJobRead:
                  AND tracking_id IN (
                      SELECT tracking_id
                      FROM object_detections
-                     WHERE job_id = ?
+                     WHERE job_id = ? AND confidence >= ?
                      GROUP BY tracking_id
-                     HAVING SUM(CASE WHEN confidence >= ? THEN 1 ELSE 0 END) >= ?
+                     HAVING COUNT(*) >= ?
                  )
                ORDER BY timestamp_seconds ASC, confidence DESC
                LIMIT ?""",
             (
                 job_id,
-                TRACK_VISIBLE_CONFIDENCE_THRESHOLD,
+                ANNOTATION_CONFIDENCE_THRESHOLD,
                 job_id,
-                TRACK_VISIBLE_CONFIDENCE_THRESHOLD,
+                ANNOTATION_CONFIDENCE_THRESHOLD,
                 MIN_TRACK_OBSERVATIONS,
                 MAX_RETURNED_DETECTIONS,
             ),

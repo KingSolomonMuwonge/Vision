@@ -16,10 +16,8 @@ import cv2
 
 BOX_FIELDS = ("x1", "y1", "x2", "y2")
 ANNOTATION_CONFIDENCE_THRESHOLD = min(
-    1.0, max(0.0, float(os.getenv("VISION_ANNOTATION_CONFIDENCE", "0.35")))
+    1.0, max(0.0, float(os.getenv("VISION_ANNOTATION_CONFIDENCE", "0.45")))
 )
-TRACK_VISIBLE_CONFIDENCE_THRESHOLD = ANNOTATION_CONFIDENCE_THRESHOLD
-
 MIN_TRACK_OBSERVATIONS = max(1, int(os.getenv("VISION_ANNOTATION_MIN_OBSERVATIONS", "2")))
 MAX_INTERPOLATION_GAP_SECONDS = max(
     0.25, float(os.getenv("VISION_ANNOTATION_MAX_GAP_SECONDS", "1.25"))
@@ -38,34 +36,25 @@ def filter_renderable_tracks(
     track_history: dict[int, list[dict]],
     confidence_threshold: float = ANNOTATION_CONFIDENCE_THRESHOLD,
     minimum_observations: int = MIN_TRACK_OBSERVATIONS,
-    minimum_visible_confidence: float = TRACK_VISIBLE_CONFIDENCE_THRESHOLD,
 ) -> dict[int, list[dict]]:
-    """Keep only confidence-qualified detector observations for confirmed tracks.
+    """Keep tracks with enough confident observations for a stable overlay.
 
-    Every displayed observation must meet the visible confidence floor. A track
-    must also have a confirming detection and the configured number of qualifying
-    matches. Predicted/EST observations remain excluded.
+    This filter is applied only to rendering. All high/low-confidence matches
+    remain in the tracker and analysis records, so a weak observation can still
+    help ByteTrack maintain an existing identity.
     """
-    confirmation_threshold = min(1.0, max(0.0, float(confidence_threshold)))
+    threshold = min(1.0, max(0.0, float(confidence_threshold)))
     minimum = max(1, int(minimum_observations))
     renderable: dict[int, list[dict]] = {}
-
     for track_id, observations in track_history.items():
-        ordered = sorted(observations, key=lambda item: int(item["frame_number"]))
-        matched = [
+        confident = [
             dict(item)
-            for item in ordered
-            if not bool(item.get("predicted"))
+            for item in sorted(observations, key=lambda item: int(item["frame_number"]))
+            if float(item.get("confidence", 0.0)) >= threshold
             and all(field in item for field in BOX_FIELDS)
-            and float(item.get("confidence", 0.0)) >= minimum_visible_confidence
         ]
-        has_confirming_detection = any(
-            float(item.get("confidence", 0.0)) >= confirmation_threshold
-            for item in matched
-        )
-        if has_confirming_detection and len(matched) >= minimum:
-            renderable[int(track_id)] = matched
-
+        if len(confident) >= minimum:
+            renderable[int(track_id)] = confident
     return renderable
 
 
@@ -131,7 +120,6 @@ def interpolate_track_boxes(
                 float(left["confidence"])
                 + (float(right["confidence"]) - float(left["confidence"])) * ratio
             ),
-            "predicted": bool(left.get("predicted") or right.get("predicted")),
         }
         for field in BOX_FIELDS:
             item[field] = (
