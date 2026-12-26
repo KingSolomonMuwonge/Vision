@@ -279,6 +279,7 @@ def _run_job(job_id: str) -> None:
             item["class_name"]
             for observations in renderable_tracks.values()
             for item in observations
+            if not bool(item.get("predicted"))
         )
 
         # Build the single-frame preview from the same confirmed-track policy
