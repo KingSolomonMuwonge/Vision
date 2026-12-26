@@ -132,6 +132,15 @@ class ByteTrack:
             return None
 
         residual = measured[:2] - track.state[:2]
+        elapsed = max(0.01, track.missed_seconds + 0.25)
+        predicted_diagonal = float(np.hypot(predicted_width, predicted_height))
+        max_centre_displacement = max(
+            2.5 * predicted_diagonal,
+            min(400.0, 220.0 * elapsed),
+        )
+        if float(np.linalg.norm(residual)) > max_centre_displacement:
+            return None
+
         innovation_covariance = track.covariance[:2, :2] + np.diag([16.0, 16.0])
         try:
             distance_squared = float(residual.T @ np.linalg.solve(innovation_covariance, residual))
