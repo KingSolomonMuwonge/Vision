@@ -18,7 +18,7 @@ BOX_FIELDS = ("x1", "y1", "x2", "y2")
 ANNOTATION_CONFIDENCE_THRESHOLD = min(
     1.0, max(0.0, float(os.getenv("VISION_ANNOTATION_CONFIDENCE", "0.35")))
 )
-TRACK_VISIBLE_CONFIDENCE_THRESHOLD = 0.0  # no confidence floor after a track is confirmed
+TRACK_VISIBLE_CONFIDENCE_THRESHOLD = min(1.0, max(0.0, float(os.getenv("VISION_TRACK_VISIBLE_CONFIDENCE", str(ANNOTATION_CONFIDENCE_THRESHOLD)))))
 
 MIN_TRACK_OBSERVATIONS = max(1, int(os.getenv("VISION_ANNOTATION_MIN_OBSERVATIONS", "2")))
 MAX_INTERPOLATION_GAP_SECONDS = max(
@@ -58,6 +58,7 @@ def filter_renderable_tracks(
             for item in ordered
             if not bool(item.get("predicted"))
             and all(field in item for field in BOX_FIELDS)
+            and float(item.get("confidence", 0.0)) >= minimum_visible_confidence
         ]
         has_confirming_detection = any(
             float(item.get("confidence", 0.0)) >= confirmation_threshold
