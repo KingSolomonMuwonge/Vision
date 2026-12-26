@@ -13,6 +13,7 @@ MATCH_IOU_THRESHOLD = float(os.getenv("VISION_TRACK_MATCH_IOU", "0.03"))
 MAX_MISSED_SECONDS = max(0.5, float(os.getenv("VISION_TRACK_BUFFER_SECONDS", "3.0")))
 MAHALANOBIS_GATE = max(3.0, float(os.getenv("VISION_TRACK_MAHALANOBIS_GATE", "7.0")))
 MAX_SIZE_RATIO = max(1.2, float(os.getenv("VISION_TRACK_MAX_SIZE_RATIO", "2.5")))
+MAX_PREDICTED_OUTPUT_SECONDS = max(0.0, float(os.getenv("VISION_TRACK_PREDICTION_SECONDS", "0.75")))
 UNMATCHED_COST = 0.985
 
 
@@ -44,6 +45,7 @@ def _iou(a: dict, b: dict) -> float:
 class _Track:
     track_id: int
     class_id: int
+    class_name: str
     state: np.ndarray
     covariance: np.ndarray
     confidence: float
@@ -57,7 +59,7 @@ class _Track:
         state = np.zeros(8, dtype=np.float64)
         state[:4] = measurement
         covariance = np.diag([36.0, 36.0, 49.0, 49.0, 625.0, 625.0, 144.0, 144.0])
-        return cls(track_id, int(detection["class_id"]), state, covariance,
+        return cls(track_id, int(detection["class_id"]), str(detection.get("class_name", "object")), state, covariance,
                    float(detection["confidence"]), 0.0, float(measurement[2]), float(measurement[3]))
 
     def predict(self, delta_seconds: float) -> None:
@@ -88,6 +90,7 @@ class _Track:
         measured = _measurement(detection)
         self.state[2:4] = np.maximum(self.state[2:4], 1.0)
         self.last_observed_width, self.last_observed_height = float(measured[2]), float(measured[3])
+        self.class_name = str(detection.get("class_name", self.class_name))
         self.confidence = float(detection["confidence"])
         self.missed_seconds = 0.0
 
@@ -118,7 +121,7 @@ class ByteTrack:
         self._next_id = 1
         self._tracks: dict[int, _Track] = {}
 
-    def _pair_cost(self, track: _Track, detection: dict) -> float | None:
+    def _pair_cost(self, track: _Track, detection: dict, delta_seconds: float) -> float | None:
         if track.class_id != int(detection["class_id"]):
             return None
         predicted = track.predicted_box()
@@ -129,6 +132,15 @@ class ByteTrack:
             return None
 
         residual = measured[:2] - track.state[:2]
+        elapsed = max(0.01, track.missed_seconds + float(delta_seconds))
+        predicted_diagonal = float(np.hypot(pw, ph))
+        max_centre_displacement = max(
+            2.5 * predicted_diagonal,
+            min(400.0, 220.0 * elapsed),
+        )
+        if float(np.linalg.norm(residual)) > max_centre_displacement:
+            return None
+
         innovation_covariance = track.covariance[:2, :2] + np.diag([16.0, 16.0])
         try:
             distance_squared = float(residual.T @ np.linalg.solve(innovation_covariance, residual))
@@ -143,7 +155,7 @@ class ByteTrack:
             return None
         return float(0.55*(1.0-overlap) + 0.45*motion_cost)
 
-    def _associate(self, track_ids: list[int], detections: list[dict], indices: list[int]) -> list[tuple[int, int]]:
+    def _associate(self, track_ids: list[int], detections: list[dict], indices: list[int], delta_seconds: float) -> list[tuple[int, int]]:
         if not track_ids or not indices:
             return []
         # Explicit per-track dummy columns let the solver leave implausible
@@ -152,7 +164,7 @@ class ByteTrack:
         for row, track_id in enumerate(track_ids):
             costs[row, len(indices)+row] = UNMATCHED_COST
             for column, index in enumerate(indices):
-                pair_cost = self._pair_cost(self._tracks[track_id], detections[index])
+                pair_cost = self._pair_cost(self._tracks[track_id], detections[index], delta_seconds)
                 if pair_cost is not None and pair_cost < UNMATCHED_COST:
                     costs[row, column] = pair_cost
         rows, columns = linear_sum_assignment(costs)
@@ -169,7 +181,7 @@ class ByteTrack:
         low = [i for i, item in enumerate(detections)
                if self.low_threshold <= float(item["confidence"]) < self.high_threshold]
         existing_ids = sorted(self._tracks)
-        high_matches = self._associate(existing_ids, detections, high)
+        high_matches = self._associate(existing_ids, detections, high, delta)
         matched_tracks = {track_id for track_id, _ in high_matches}
         matched_detections = {index for _, index in high_matches}
 
@@ -178,7 +190,7 @@ class ByteTrack:
             output[index]["tracking_id"] = track_id
 
         remaining_ids = [track_id for track_id in existing_ids if track_id not in matched_tracks]
-        for track_id, index in self._associate(remaining_ids, detections, low):
+        for track_id, index in self._associate(remaining_ids, detections, low, delta):
             matched_tracks.add(track_id)
             matched_detections.add(index)
             self._tracks[track_id].update(detections[index])
@@ -204,6 +216,26 @@ class ByteTrack:
     @property
     def tracked_entity_count(self) -> int:
         return self._next_id - 1
+
+    def predicted_observations(self) -> list[dict]:
+        """Return short-lived Kalman predictions to bridge brief detector dropouts."""
+        if MAX_PREDICTED_OUTPUT_SECONDS <= 0:
+            return []
+        predicted: list[dict] = []
+        for track in self._tracks.values():
+            elapsed = track.missed_seconds
+            if elapsed <= 0 or elapsed > MAX_PREDICTED_OUTPUT_SECONDS:
+                continue
+            decay = max(0.35, 1.0 - elapsed / max(MAX_PREDICTED_OUTPUT_SECONDS, 0.01))
+            predicted.append({
+                "tracking_id": track.track_id,
+                "class_id": track.class_id,
+                "class_name": track.class_name,
+                "confidence": max(0.10, track.confidence * decay),
+                **track.predicted_box(),
+                "predicted": True,
+            })
+        return predicted
 
     @property
     def active_track_count(self) -> int:
