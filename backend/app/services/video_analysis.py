@@ -16,6 +16,7 @@ import cv2
 
 from app.services.database import DATA_DIR, get_connection
 from app.services.object_detection import detect_objects
+from app.services.object_tracking import IoUTracker
 
 logger = logging.getLogger(__name__)
 
@@ -137,6 +138,7 @@ def _run_job(job_id: str) -> None:
         processed_frames = 0
         preview_path: Path | None = None
         model_name = "YOLOX-Nano (COCO)"
+        tracker = IoUTracker()
 
         if frame_positions:
             frames_to_process = ((position, None) for position in frame_positions)
@@ -166,6 +168,7 @@ def _run_job(job_id: str) -> None:
 
             detections, model_name = detect_objects(frame)
             detections = detections[:MAX_DETECTIONS_PER_FRAME]
+            detections = tracker.update(detections)
             frame_height, frame_width = frame.shape[:2]
             timestamp_seconds = frame_number / fps
             rows = []
@@ -178,6 +181,7 @@ def _run_job(job_id: str) -> None:
                         job_id,
                         frame_number,
                         round(timestamp_seconds, 3),
+                        item["tracking_id"],
                         item["class_id"],
                         item["class_name"],
                         item["confidence"],
@@ -194,9 +198,9 @@ def _run_job(job_id: str) -> None:
                 if rows:
                     connection.executemany(
                         """INSERT INTO object_detections
-                           (id, job_id, frame_number, timestamp_seconds, class_id, class_name,
+                           (id, job_id, frame_number, timestamp_seconds, tracking_id, class_id, class_name,
                             confidence, x1, y1, x2, y2, frame_width, frame_height)
-                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
+                           VALUES (?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?, ?)""",
                         rows,
                     )
 
@@ -233,6 +237,7 @@ def _run_job(job_id: str) -> None:
         summary = {
             "frames_analyzed": processed_frames,
             "total_detections": total_detections,
+            "tracked_entities": tracker.tracked_entity_count,
             "duration_seconds": round(duration_seconds, 2) if duration_seconds is not None else 0.0,
             "objects_by_class": dict(summary_counts.most_common()),
             "model": model_name,
