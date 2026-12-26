@@ -76,6 +76,29 @@ class ByteTrackTests(unittest.TestCase):
         recovered = tracker.update([detection(12, 10, 52, 80)], delta_seconds=0.5)
         self.assertEqual(first[0]["tracking_id"], recovered[0]["tracking_id"])
 
+
+    def test_fast_vehicle_motion_keeps_identity_without_box_overlap(self) -> None:
+        tracker = ByteTrack()
+        first = tracker.update([detection(10, 10, 30, 30)], delta_seconds=0.25)
+        second = tracker.update([detection(40, 10, 60, 30)], delta_seconds=0.25)
+        self.assertEqual(first[0]["tracking_id"], second[0]["tracking_id"])
+        self.assertEqual(tracker.tracked_entity_count, 1)
+
+    def test_large_size_jump_does_not_hijack_existing_vehicle_track(self) -> None:
+        tracker = ByteTrack()
+        first = tracker.update([detection(10, 10, 30, 30)])
+        second = tracker.update([detection(10, 10, 110, 110)])
+        self.assertNotEqual(first[0]["tracking_id"], second[0]["tracking_id"])
+        self.assertEqual(tracker.tracked_entity_count, 2)
+
+    def test_vehicle_reappearing_after_a_missed_sample_keeps_identity(self) -> None:
+        tracker = ByteTrack(max_missed_seconds=3.0)
+        first = tracker.update([detection(10, 10, 30, 30)], delta_seconds=0.25)
+        tracker.update([], delta_seconds=0.25)
+        recovered = tracker.update([detection(40, 10, 60, 30)], delta_seconds=0.25)
+        self.assertEqual(first[0]["tracking_id"], recovered[0]["tracking_id"])
+        self.assertEqual(tracker.tracked_entity_count, 1)
+
     def test_expired_track_gets_new_id(self) -> None:
         tracker = ByteTrack(max_missed_seconds=0.5)
         first = tracker.update([detection(10, 10, 50, 80)])
