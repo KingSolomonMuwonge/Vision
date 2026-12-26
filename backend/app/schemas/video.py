@@ -51,7 +51,7 @@ class AnalysisSummary(BaseModel):
     duration_seconds: float = 0.0
     objects_by_class: dict[str, int] = Field(default_factory=dict)
     model: str = "YOLOX-Nano (COCO)"
-    sampling_interval_seconds: float = 1.0
+    sampling_interval_seconds: float = 0.25
     warning: str | None = None
 
 
