@@ -2,14 +2,21 @@ from __future__ import annotations
 
 import unittest
 
-from app.services.object_tracking import IoUTracker
+from app.services.object_tracking import ByteTrack
 
 
-def detection(x1: float, y1: float, x2: float, y2: float, class_id: int = 0) -> dict:
+def detection(
+    x1: float,
+    y1: float,
+    x2: float,
+    y2: float,
+    class_id: int = 0,
+    confidence: float = 0.9,
+) -> dict:
     return {
         "class_id": class_id,
         "class_name": "person" if class_id == 0 else "car",
-        "confidence": 0.9,
+        "confidence": confidence,
         "x1": x1,
         "y1": y1,
         "x2": x2,
@@ -17,33 +24,63 @@ def detection(x1: float, y1: float, x2: float, y2: float, class_id: int = 0) -> 
     }
 
 
-class IoUTrackerTests(unittest.TestCase):
-    def test_same_object_keeps_id_when_box_moves_with_overlap(self) -> None:
-        tracker = IoUTracker()
-        first = tracker.update([detection(10, 10, 50, 80)])
-        second = tracker.update([detection(15, 12, 55, 82)])
+class ByteTrackTests(unittest.TestCase):
+    def test_track_id_survives_moving_object(self) -> None:
+        tracker = ByteTrack()
+        first = tracker.update([detection(10, 10, 50, 80)], delta_seconds=0.5)
+        second = tracker.update([detection(16, 12, 56, 82)], delta_seconds=0.5)
+        third = tracker.update([detection(24, 14, 64, 84)], delta_seconds=0.5)
         self.assertEqual(first[0]["tracking_id"], second[0]["tracking_id"])
+        self.assertEqual(first[0]["tracking_id"], third[0]["tracking_id"])
         self.assertEqual(tracker.tracked_entity_count, 1)
 
+    def test_low_confidence_detection_recovers_existing_track(self) -> None:
+        tracker = ByteTrack()
+        first = tracker.update([detection(10, 10, 50, 80, confidence=0.9)])
+        recovered = tracker.update([detection(12, 10, 52, 80, confidence=0.2)])
+        self.assertEqual(first[0]["tracking_id"], recovered[0]["tracking_id"])
+        self.assertEqual(tracker.tracked_entity_count, 1)
+
+    def test_low_confidence_detection_does_not_start_new_track(self) -> None:
+        tracker = ByteTrack()
+        self.assertEqual(tracker.update([detection(10, 10, 50, 80, confidence=0.2)]), [])
+        self.assertEqual(tracker.tracked_entity_count, 0)
+        created = tracker.update([detection(10, 10, 50, 80, confidence=0.9)])
+        self.assertEqual(created[0]["tracking_id"], 1)
+
     def test_different_classes_do_not_share_track(self) -> None:
-        tracker = IoUTracker()
+        tracker = ByteTrack()
         first = tracker.update([detection(10, 10, 50, 80, class_id=0)])
         second = tracker.update([detection(10, 10, 50, 80, class_id=2)])
         self.assertNotEqual(first[0]["tracking_id"], second[0]["tracking_id"])
         self.assertEqual(tracker.tracked_entity_count, 2)
 
+    def test_two_moving_objects_keep_separate_ids(self) -> None:
+        tracker = ByteTrack()
+        first = tracker.update([
+            detection(0, 10, 30, 40),
+            detection(100, 10, 130, 40),
+        ])
+        second = tracker.update([
+            detection(12, 10, 42, 40),
+            detection(112, 10, 142, 40),
+        ])
+        self.assertEqual(first[0]["tracking_id"], second[0]["tracking_id"])
+        self.assertEqual(first[1]["tracking_id"], second[1]["tracking_id"])
+        self.assertNotEqual(second[0]["tracking_id"], second[1]["tracking_id"])
+
     def test_short_occlusion_can_recover_existing_id(self) -> None:
-        tracker = IoUTracker(max_missed_frames=2)
+        tracker = ByteTrack(max_missed_seconds=1.0)
         first = tracker.update([detection(10, 10, 50, 80)])
-        tracker.update([])
-        recovered = tracker.update([detection(12, 10, 52, 80)])
+        tracker.update([], delta_seconds=0.5)
+        recovered = tracker.update([detection(12, 10, 52, 80)], delta_seconds=0.5)
         self.assertEqual(first[0]["tracking_id"], recovered[0]["tracking_id"])
 
     def test_expired_track_gets_new_id(self) -> None:
-        tracker = IoUTracker(max_missed_frames=1)
+        tracker = ByteTrack(max_missed_seconds=0.5)
         first = tracker.update([detection(10, 10, 50, 80)])
-        tracker.update([])
-        tracker.update([])
+        tracker.update([], delta_seconds=0.4)
+        tracker.update([], delta_seconds=0.4)
         replacement = tracker.update([detection(10, 10, 50, 80)])
         self.assertNotEqual(first[0]["tracking_id"], replacement[0]["tracking_id"])
 
