@@ -108,6 +108,18 @@ class ByteTrackTests(unittest.TestCase):
         new_car = tracker.update([detection(210, 10, 230, 30)], delta_seconds=0.25)
         self.assertNotEqual(first[0]["tracking_id"], new_car[0]["tracking_id"])
 
+
+    def test_brief_miss_returns_estimated_box_then_expires(self) -> None:
+        tracker = ByteTrack()
+        first = tracker.update([detection(10, 10, 50, 80)], delta_seconds=0.25)
+        tracker.update([], delta_seconds=0.25)
+        predicted = tracker.predicted_observations()
+        self.assertEqual(len(predicted), 1)
+        self.assertEqual(predicted[0]["tracking_id"], first[0]["tracking_id"])
+        self.assertTrue(predicted[0]["predicted"])
+        tracker.update([], delta_seconds=0.75)
+        self.assertEqual(tracker.predicted_observations(), [])
+
     def test_expired_track_gets_new_id(self) -> None:
         tracker = ByteTrack(max_missed_seconds=0.5)
         first = tracker.update([detection(10, 10, 50, 80)])
