@@ -37,10 +37,10 @@ References:
 - One bounded, single-consumer analysis worker. Inference runs in a worker thread rather than blocking the ASGI event loop.
 - Restart recovery: queued and interrupted processing jobs are reset, partial detections are discarded, and jobs are requeued. Legacy placeholder jobs are marked failed with a clear message.
 - Queue capacity is enforced before job creation; overload returns HTTP 429 with Retry-After.
-- Video sampling defaults to one frame per second, capped at 120 sampled frames. The returned sampling interval reports the actual interval used.
+- Video sampling defaults to two frames per second (0.5-second intervals), capped at 240 sampled frames. Long clips are sampled more sparsely as needed to respect the cap; the returned summary reports the actual interval used.
 - Detection rows store class, confidence, frame timestamp, normalised bounding box and a per-analysis tracking ID.
-- A lightweight class-aware IoU tracker associates detections across sampled frames, retains IDs through up to two missed sampled frames, and assigns new IDs after a track expires.
-- Analysis responses include `tracking_id` per detection and `tracked_entities` in the summary; annotated preview labels include the track ID.
+- ByteTrack-style tracking uses a Kalman motion model, class-aware Hungarian assignment, and two-stage high-/low-confidence matching. Low-confidence detections can recover existing tracks but cannot start new IDs. Tracks are retained for up to two seconds without a match.
+- Analysis responses include `tracking_id` per tracked observation, `tracked_entities` (unique IDs created), and `tracking_model` in the summary; annotated preview labels include the track ID.
 - Results include progress, per-class counts, detections and an annotated-frame preview.
 - Truncated or corrupt videos produce a partial result rather than a misleading complete result.
 - SQLite lock/busy writes are retried before a job is marked failed.
@@ -48,7 +48,7 @@ References:
 
 ## Multi-object tracking
 
-Tracking currently runs on the same sampled frames as detection. It uses greedy, class-aware intersection-over-union (IoU) association and a short missed-frame allowance. IDs are unique within one analysis job, not across separate uploads. This is a lightweight first tracker suitable for the current single Railway CPU worker; it is not appearance-based re-identification and can lose identity when objects move a long distance between samples, overlap heavily, or leave the scene for longer than the configured missed-frame window. The current one-second default sampling interval therefore limits temporal precision. A later full annotated-video pipeline should run detection/tracking at a higher frame rate and use a stronger tracker (for example ByteTrack) after profiling CPU and storage needs.
+Tracking currently runs on the same sampled frames as detection. The implementation is ByteTrack-style: Kalman prediction, class gating, Hungarian assignment, and separate high-/low-score association passes. Low-score detections may maintain an existing track but cannot initiate a new identity. IDs are unique within one analysis job, not across separate uploads. This is not appearance-based re-identification and can still lose identity when objects move too far between samples, overlap heavily, or remain occluded beyond the two-second track buffer. Sampling defaults to 0.5 seconds (two analysed frames per second), with a 240-frame cap; longer clips are sampled less frequently to stay within the cap. A full annotated-video pipeline will need higher frame-rate processing and separate CPU/storage profiling.
 
 ## API
 
@@ -72,8 +72,12 @@ Optional environment variables:
 - VISION_MODEL_PATH
 - VISION_DETECTION_CONFIDENCE (default 0.35)
 - VISION_DETECTION_NMS (default 0.45)
-- VISION_FRAME_INTERVAL_SECONDS (default 1.0)
-- VISION_MAX_ANALYSIS_FRAMES (default 120)
+- VISION_FRAME_INTERVAL_SECONDS (default 0.5)
+- VISION_MAX_ANALYSIS_FRAMES (default 240)
+- VISION_TRACK_HIGH_THRESHOLD (default 0.35)
+- VISION_TRACK_LOW_THRESHOLD (default 0.10)
+- VISION_TRACK_MATCH_IOU (default 0.08)
+- VISION_TRACK_BUFFER_SECONDS (default 2.0)
 - VISION_MAX_DETECTIONS_PER_FRAME (default 50)
 - VISION_INFERENCE_THREADS (default 2)
 - VISION_MAX_ACTIVE_ANALYSIS_JOBS (default 8)
