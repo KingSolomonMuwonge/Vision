@@ -25,7 +25,7 @@ def _color_name(hsv_region: np.ndarray) -> tuple[str, float]:
 
     saturation = pixels[:, 1].astype(np.float32)
     value = pixels[:, 2].astype(np.float32)
-    chromatic = (saturation >= 38) & (value >= 32) & (value <= 250)
+    chromatic = (saturation >= 38) & (value >= 32)
     chromatic_share = float(np.count_nonzero(chromatic)) / max(1, len(pixels))
 
     if chromatic_share < 0.16:
