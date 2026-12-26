@@ -43,6 +43,9 @@ class AnalysisSummary(BaseModel):
     tracked_entities: int = 0
     tracking_model: str = "ByteTrack"
     annotated_video_frames: int = 0
+    annotated_tracks: int = 0
+    annotation_confidence_threshold: float = 0.45
+    annotation_min_observations: int = 2
     annotated_video_warning: str | None = None
     duration_seconds: float = 0.0
     objects_by_class: dict[str, int] = Field(default_factory=dict)
