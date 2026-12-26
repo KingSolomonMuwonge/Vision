@@ -16,12 +16,12 @@ import cv2
 
 from app.services.database import DATA_DIR, get_connection
 from app.services.object_detection import detect_objects
-from app.services.object_tracking import IoUTracker
+from app.services.object_tracking import ByteTrack, LOW_SCORE_THRESHOLD
 
 logger = logging.getLogger(__name__)
 
-FRAME_INTERVAL_SECONDS = max(0.25, float(os.getenv("VISION_FRAME_INTERVAL_SECONDS", "1.0")))
-MAX_ANALYSIS_FRAMES = max(1, int(os.getenv("VISION_MAX_ANALYSIS_FRAMES", "120")))
+FRAME_INTERVAL_SECONDS = max(0.25, float(os.getenv("VISION_FRAME_INTERVAL_SECONDS", "0.5")))
+MAX_ANALYSIS_FRAMES = max(1, int(os.getenv("VISION_MAX_ANALYSIS_FRAMES", "240")))
 MAX_DETECTIONS_PER_FRAME = max(1, int(os.getenv("VISION_MAX_DETECTIONS_PER_FRAME", "50")))
 
 
@@ -138,7 +138,7 @@ def _run_job(job_id: str) -> None:
         processed_frames = 0
         preview_path: Path | None = None
         model_name = "YOLOX-Nano (COCO)"
-        tracker = IoUTracker()
+        tracker = ByteTrack()
 
         if frame_positions:
             frames_to_process = ((position, None) for position in frame_positions)
@@ -166,9 +166,9 @@ def _run_job(job_id: str) -> None:
             if not ok or frame is None:
                 continue
 
-            detections, model_name = detect_objects(frame)
+            detections, model_name = detect_objects(frame, confidence_threshold=LOW_SCORE_THRESHOLD)
             detections = detections[:MAX_DETECTIONS_PER_FRAME]
-            detections = tracker.update(detections)
+            detections = tracker.update(detections, delta_seconds=actual_sampling_interval)
             frame_height, frame_width = frame.shape[:2]
             timestamp_seconds = frame_number / fps
             rows = []
@@ -238,6 +238,7 @@ def _run_job(job_id: str) -> None:
             "frames_analyzed": processed_frames,
             "total_detections": total_detections,
             "tracked_entities": tracker.tracked_entity_count,
+            "tracking_model": "ByteTrack-style Kalman + two-stage association",
             "duration_seconds": round(duration_seconds, 2) if duration_seconds is not None else 0.0,
             "objects_by_class": dict(summary_counts.most_common()),
             "model": model_name,
