@@ -25,6 +25,7 @@ from app.services.analysis_queue import (
     enqueue_analysis_job,
     worker_is_running,
 )
+from app.services.annotated_video import ANNOTATION_CONFIDENCE_THRESHOLD, MIN_TRACK_OBSERVATIONS
 from app.services.database import DATA_DIR, cleanup_stale_upload_sessions, count_active_analysis_jobs, get_connection
 
 router = APIRouter(prefix="/videos", tags=["videos"])
@@ -67,9 +68,24 @@ def _read_analysis_job(job_id: str) -> AnalysisJobRead:
                       confidence, x1, y1, x2, y2
                FROM object_detections
                WHERE job_id = ?
+                 AND confidence >= ?
+                 AND tracking_id IN (
+                     SELECT tracking_id
+                     FROM object_detections
+                     WHERE job_id = ? AND confidence >= ?
+                     GROUP BY tracking_id
+                     HAVING COUNT(*) >= ?
+                 )
                ORDER BY timestamp_seconds ASC, confidence DESC
                LIMIT ?""",
-            (job_id, MAX_RETURNED_DETECTIONS),
+            (
+                job_id,
+                ANNOTATION_CONFIDENCE_THRESHOLD,
+                job_id,
+                ANNOTATION_CONFIDENCE_THRESHOLD,
+                MIN_TRACK_OBSERVATIONS,
+                MAX_RETURNED_DETECTIONS,
+            ),
         ).fetchall()
 
     summary_data = json.loads(row["summary_json"]) if row["summary_json"] else None
@@ -107,7 +123,7 @@ def _read_analysis_job(job_id: str) -> AnalysisJobRead:
         model_name=row["model_name"],
         summary=summary,
         detections=detections,
-        detections_truncated=int(row["detection_count"] or 0) > len(detections),
+        detections_truncated=len(detection_rows) >= MAX_RETURNED_DETECTIONS,
         preview_url=preview_url,
         annotated_video_url=annotated_video_url,
         annotated_video_download_url=annotated_video_download_url,
