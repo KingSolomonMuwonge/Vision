@@ -68,11 +68,15 @@ def filter_renderable_tracks(
             )
             and all(field in item for field in BOX_FIELDS)
         ]
+        matched_observations = [
+            item for item in visible if not bool(item.get("predicted"))
+        ]
         has_confirming_detection = any(
-            float(item.get("confidence", 0.0)) >= confirmation_threshold
+            not bool(item.get("predicted"))
+            and float(item.get("confidence", 0.0)) >= confirmation_threshold
             for item in ordered
         )
-        if has_confirming_detection and len(visible) >= minimum:
+        if has_confirming_detection and len(matched_observations) >= minimum:
             renderable[int(track_id)] = visible
 
     return renderable
