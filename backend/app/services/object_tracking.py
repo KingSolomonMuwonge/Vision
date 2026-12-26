@@ -8,9 +8,9 @@ import numpy as np
 from scipy.optimize import linear_sum_assignment
 
 HIGH_SCORE_THRESHOLD = float(os.getenv("VISION_TRACK_HIGH_THRESHOLD", "0.35"))
-LOW_SCORE_THRESHOLD = float(os.getenv("VISION_TRACK_LOW_THRESHOLD", "0.01"))
+LOW_SCORE_THRESHOLD = float(os.getenv("VISION_TRACK_LOW_THRESHOLD", "0.10"))
 LOW_SCORE_CLASS_OVERRIDE_THRESHOLD = float(os.getenv("VISION_TRACK_CLASS_OVERRIDE_THRESHOLD", "0.15"))
-MATCH_IOU_THRESHOLD = float(os.getenv("VISION_TRACK_MATCH_IOU", "0.03"))
+MATCH_IOU_THRESHOLD = float(os.getenv("VISION_TRACK_MATCH_IOU", "0.08"))
 MAX_MISSED_SECONDS = max(0.5, float(os.getenv("VISION_TRACK_BUFFER_SECONDS", "3.0")))
 MAHALANOBIS_GATE = max(3.0, float(os.getenv("VISION_TRACK_MAHALANOBIS_GATE", "7.0")))
 MAX_SIZE_RATIO = max(1.2, float(os.getenv("VISION_TRACK_MAX_SIZE_RATIO", "2.5")))
@@ -40,6 +40,25 @@ def _iou(a: dict, b: dict) -> float:
     area_b = max(0.0, float(b["x2"])-float(b["x1"])) * max(0.0, float(b["y2"])-float(b["y1"]))
     union = area_a + area_b - inter
     return inter / union if union > 0 else 0.0
+
+def _intersection_over_smaller(a: dict, b: dict) -> float:
+    left, top = max(float(a["x1"]), float(b["x1"])), max(float(a["y1"]), float(b["y1"]))
+    right, bottom = min(float(a["x2"]), float(b["x2"])), min(float(a["y2"]), float(b["y2"]))
+    intersection = max(0.0, right-left) * max(0.0, bottom-top)
+    area_a = max(0.0, float(a["x2"])-float(a["x1"])) * max(0.0, float(a["y2"])-float(a["y1"]))
+    area_b = max(0.0, float(b["x2"])-float(b["x1"])) * max(0.0, float(b["y2"])-float(b["y1"]))
+    smaller = min(area_a, area_b)
+    return intersection / smaller if smaller > 0 else 0.0
+
+
+def _duplicate_detection(a: dict, b: dict) -> bool:
+    # COCO IDs: car, motorcycle, bus, train and truck. Cross-class overlap
+    # suppression avoids two labels/IDs being drawn around one vehicle.
+    vehicle_classes = {2, 3, 5, 6, 7}
+    class_a, class_b = int(a["class_id"]), int(b["class_id"])
+    if class_a != class_b and not ({class_a, class_b} <= vehicle_classes):
+        return False
+    return _iou(a, b) >= 0.80 or _intersection_over_smaller(a, b) >= 0.92
 
 
 @dataclass
@@ -229,18 +248,34 @@ class ByteTrack:
         for index in high:
             if index in matched_detections:
                 continue
+            # A second high-score box that almost completely covers an already
+            # tracked vehicle is usually a duplicate detector hypothesis, not
+            # another physical object. The detector sorts by confidence, so the
+            # stronger box wins this frame.
+            if any(_duplicate_detection(detections[index], detections[seen]) for seen in matched_detections):
+                continue
             track_id = self._next_id
             self._next_id += 1
             self._tracks[track_id] = _Track.start(track_id, detections[index])
             output[index]["tracking_id"] = track_id
             matched_tracks.add(track_id)
+            matched_detections.add(index)
 
         for track_id in list(self._tracks):
             if track_id not in matched_tracks:
                 self._tracks[track_id].missed_seconds += delta
                 if self._tracks[track_id].missed_seconds > self.max_missed_seconds:
                     del self._tracks[track_id]
-        return [item for item in output if item.get("tracking_id") is not None]
+        # Suppress near-identical boxes even when both came from tracks
+        # that were created on earlier frames.
+        tracked_indices = [i for i, item in enumerate(output) if item.get("tracking_id") is not None]
+        kept_indices: list[int] = []
+        for index in sorted(tracked_indices, key=lambda i: float(output[i]["confidence"]), reverse=True):
+            if any(_duplicate_detection(output[index], output[kept]) for kept in kept_indices):
+                continue
+            kept_indices.append(index)
+        kept = set(kept_indices)
+        return [item for i, item in enumerate(output) if i in kept]
 
     @property
     def tracked_entity_count(self) -> int:
