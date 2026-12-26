@@ -18,10 +18,8 @@ BOX_FIELDS = ("x1", "y1", "x2", "y2")
 ANNOTATION_CONFIDENCE_THRESHOLD = min(
     1.0, max(0.0, float(os.getenv("VISION_ANNOTATION_CONFIDENCE", "0.35")))
 )
-TRACK_VISIBLE_CONFIDENCE_THRESHOLD = min(
-    ANNOTATION_CONFIDENCE_THRESHOLD,
-    max(0.0, float(os.getenv("VISION_TRACK_VISIBLE_CONFIDENCE", "0.10"))),
-)
+TRACK_VISIBLE_CONFIDENCE_THRESHOLD = 0.0  # no confidence floor after a track is confirmed
+
 MIN_TRACK_OBSERVATIONS = max(1, int(os.getenv("VISION_ANNOTATION_MIN_OBSERVATIONS", "2")))
 MAX_INTERPOLATION_GAP_SECONDS = max(
     0.25, float(os.getenv("VISION_ANNOTATION_MAX_GAP_SECONDS", "1.25"))
@@ -42,40 +40,31 @@ def filter_renderable_tracks(
     minimum_observations: int = MIN_TRACK_OBSERVATIONS,
     minimum_visible_confidence: float = TRACK_VISIBLE_CONFIDENCE_THRESHOLD,
 ) -> dict[int, list[dict]]:
-    """Keep established tracks and preserve their matched low-score observations.
+    """Keep every detector-matched observation after a track is established.
 
-    A track must contain at least one detector-confirmed observation, plus the
-    configured number of matched observations overall. Once established, low
-    confidence observations matched by the tracker are retained so labels do
-    not flicker whenever detector confidence dips for a frame.
+    Confidence is used to confirm the identity once, not to repeatedly decide
+    whether an already-confirmed object remains visible. New identities still
+    need at least one strong observation and the configured number of actual
+    matched detections. Predicted/EST observations remain excluded.
     """
     confirmation_threshold = min(1.0, max(0.0, float(confidence_threshold)))
-    visible_threshold = min(
-        confirmation_threshold,
-        max(0.0, float(minimum_visible_confidence)),
-    )
     minimum = max(1, int(minimum_observations))
     renderable: dict[int, list[dict]] = {}
 
     for track_id, observations in track_history.items():
         ordered = sorted(observations, key=lambda item: int(item["frame_number"]))
-        visible = [
+        matched = [
             dict(item)
             for item in ordered
             if not bool(item.get("predicted"))
-            and float(item.get("confidence", 0.0)) >= visible_threshold
             and all(field in item for field in BOX_FIELDS)
         ]
-        matched_observations = [
-            item for item in visible if not bool(item.get("predicted"))
-        ]
         has_confirming_detection = any(
-            not bool(item.get("predicted"))
-            and float(item.get("confidence", 0.0)) >= confirmation_threshold
-            for item in ordered
+            float(item.get("confidence", 0.0)) >= confirmation_threshold
+            for item in matched
         )
-        if has_confirming_detection and len(matched_observations) >= minimum:
-            renderable[int(track_id)] = visible
+        if has_confirming_detection and len(matched) >= minimum:
+            renderable[int(track_id)] = matched
 
     return renderable
 
