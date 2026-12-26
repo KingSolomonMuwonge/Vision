@@ -54,7 +54,7 @@ def _draw_preview(frame, detections: list[dict], destination: Path) -> None:
     for item in detections:
         x1, y1 = int(item["x1"]), int(item["y1"])
         x2, y2 = int(item["x2"]), int(item["y2"])
-        label = f'{item["class_name"]} {item["confidence"]:.0%}'
+        label = f'{item["class_name"]} #{item.get("tracking_id", "—")} {item["confidence"]:.0%}'
         cv2.rectangle(preview, (x1, y1), (x2, y2), (117, 211, 173), 2)
         text_y = max(22, y1 - 8)
         cv2.putText(
