@@ -532,12 +532,12 @@ def verify_tracklets_against_profile_registry(
                         })
                     else:
                         comparisons.append({
-                            "object_id": profile["object_id], "score": None,
+                            "object_id": profile["object_id"], "score": None,
                             "decision": "no_match", "reason": "identity evidence below threshold",
                         })
                 else:
                     comparisons.append({
-                        "object_id": profile["object_id], "score": None,
+                        "object_id": profile["object_id"], "score": None,
                         "decision": "no_match", "reason": "different object class family",
                     })
 
