@@ -1,10 +1,4 @@
-"""ByteTrack-style multi-object tracker with Kalman motion prediction.
-
-The tracker follows ByteTrack's two-stage association: confident detections are
-matched first, then low-confidence detections may recover existing tracks.
-Only high-confidence detections start new identities. Track IDs are local to
-one analysis job and are not identity recognition.
-"""
+"""Motion-gated two-stage multi-object tracker for sampled YOLOX detections."""
 from __future__ import annotations
 
 import os
@@ -15,8 +9,11 @@ from scipy.optimize import linear_sum_assignment
 
 HIGH_SCORE_THRESHOLD = float(os.getenv("VISION_TRACK_HIGH_THRESHOLD", "0.35"))
 LOW_SCORE_THRESHOLD = float(os.getenv("VISION_TRACK_LOW_THRESHOLD", "0.10"))
-MATCH_IOU_THRESHOLD = float(os.getenv("VISION_TRACK_MATCH_IOU", "0.08"))
-MAX_MISSED_SECONDS = max(0.5, float(os.getenv("VISION_TRACK_BUFFER_SECONDS", "2.0")))
+MATCH_IOU_THRESHOLD = float(os.getenv("VISION_TRACK_MATCH_IOU", "0.03"))
+MAX_MISSED_SECONDS = max(0.5, float(os.getenv("VISION_TRACK_BUFFER_SECONDS", "3.0")))
+MAHALANOBIS_GATE = max(3.0, float(os.getenv("VISION_TRACK_MAHALANOBIS_GATE", "7.0")))
+MAX_SIZE_RATIO = max(1.2, float(os.getenv("VISION_TRACK_MAX_SIZE_RATIO", "2.5")))
+UNMATCHED_COST = 0.985
 
 
 def _measurement(detection: dict) -> np.ndarray:
@@ -29,20 +26,18 @@ def _measurement(detection: dict) -> np.ndarray:
 def _box_from_state(state: np.ndarray) -> dict:
     cx, cy, width, height = state[:4]
     width, height = max(1.0, float(width)), max(1.0, float(height))
-    return {
-        "x1": float(cx - width / 2.0), "y1": float(cy - height / 2.0),
-        "x2": float(cx + width / 2.0), "y2": float(cy + height / 2.0),
-    }
+    return {"x1": float(cx-width/2), "y1": float(cy-height/2),
+            "x2": float(cx+width/2), "y2": float(cy+height/2)}
 
 
 def _iou(a: dict, b: dict) -> float:
     left, top = max(float(a["x1"]), float(b["x1"])), max(float(a["y1"]), float(b["y1"]))
     right, bottom = min(float(a["x2"]), float(b["x2"])), min(float(a["y2"]), float(b["y2"]))
-    intersection = max(0.0, right - left) * max(0.0, bottom - top)
-    area_a = max(0.0, float(a["x2"]) - float(a["x1"])) * max(0.0, float(a["y2"]) - float(a["y1"]))
-    area_b = max(0.0, float(b["x2"]) - float(b["x1"])) * max(0.0, float(b["y2"]) - float(b["y1"]))
-    union = area_a + area_b - intersection
-    return intersection / union if union > 0 else 0.0
+    inter = max(0.0, right-left) * max(0.0, bottom-top)
+    area_a = max(0.0, float(a["x2"])-float(a["x1"])) * max(0.0, float(a["y2"])-float(a["y1"]))
+    area_b = max(0.0, float(b["x2"])-float(b["x1"])) * max(0.0, float(b["y2"])-float(b["y1"]))
+    union = area_a + area_b - inter
+    return inter / union if union > 0 else 0.0
 
 
 @dataclass
@@ -53,36 +48,46 @@ class _Track:
     covariance: np.ndarray
     confidence: float
     missed_seconds: float = 0.0
+    last_observed_width: float = 1.0
+    last_observed_height: float = 1.0
 
     @classmethod
     def start(cls, track_id: int, detection: dict) -> "_Track":
+        measurement = _measurement(detection)
         state = np.zeros(8, dtype=np.float64)
-        state[:4] = _measurement(detection)
-        covariance = np.diag([25.0, 25.0, 36.0, 36.0, 400.0, 400.0, 100.0, 100.0])
-        return cls(track_id, int(detection["class_id"]), state, covariance, float(detection["confidence"]))
+        state[:4] = measurement
+        covariance = np.diag([36.0, 36.0, 49.0, 49.0, 625.0, 625.0, 144.0, 144.0])
+        return cls(track_id, int(detection["class_id"]), state, covariance,
+                   float(detection["confidence"]), 0.0, float(measurement[2]), float(measurement[3]))
 
     def predict(self, delta_seconds: float) -> None:
         dt = max(0.01, min(float(delta_seconds), 10.0))
         transition = np.eye(8, dtype=np.float64)
         for axis in range(4):
-            transition[axis, axis + 4] = dt
-        process_noise = np.diag([2.0, 2.0, 3.0, 3.0, 30.0, 30.0, 15.0, 15.0]) * dt
+            transition[axis, axis+4] = dt
+        process_noise = np.diag([3.0, 3.0, 4.0, 4.0, 45.0, 45.0, 20.0, 20.0]) * dt
         self.state = transition @ self.state
         self.state[2:4] = np.maximum(self.state[2:4], 1.0)
+        elapsed = min(self.missed_seconds + dt, 2.0)
+        growth = 1.0 + 0.45 * elapsed
+        self.state[2] = np.clip(self.state[2], self.last_observed_width/growth, self.last_observed_width*growth)
+        self.state[3] = np.clip(self.state[3], self.last_observed_height/growth, self.last_observed_height*growth)
         self.covariance = transition @ self.covariance @ transition.T + process_noise
 
     def update(self, detection: dict) -> None:
         observation = np.zeros((4, 8), dtype=np.float64)
         observation[:4, :4] = np.eye(4, dtype=np.float64)
-        measurement_noise = np.diag([16.0, 16.0, 25.0, 25.0])
+        noise = np.diag([16.0, 16.0, 25.0, 25.0])
         innovation = _measurement(detection) - observation @ self.state
-        innovation_covariance = observation @ self.covariance @ observation.T + measurement_noise
+        innovation_covariance = observation @ self.covariance @ observation.T + noise
         gain = self.covariance @ observation.T @ np.linalg.inv(innovation_covariance)
         self.state = self.state + gain @ innovation
         identity = np.eye(8, dtype=np.float64)
-        self.covariance = (identity - gain @ observation) @ self.covariance
-        self.covariance = (self.covariance + self.covariance.T) / 2.0
+        self.covariance = (identity-gain@observation) @ self.covariance
+        self.covariance = (self.covariance+self.covariance.T)/2.0
+        measured = _measurement(detection)
         self.state[2:4] = np.maximum(self.state[2:4], 1.0)
+        self.last_observed_width, self.last_observed_height = float(measured[2]), float(measured[3])
         self.confidence = float(detection["confidence"])
         self.missed_seconds = 0.0
 
@@ -91,7 +96,7 @@ class _Track:
 
 
 class ByteTrack:
-    """Kalman-predicted, class-aware, two-stage (high/low score) tracker."""
+    """Kalman prediction with class/size/motion gating and two-stage association."""
 
     def __init__(
         self,
@@ -99,6 +104,8 @@ class ByteTrack:
         low_threshold: float = LOW_SCORE_THRESHOLD,
         iou_threshold: float = MATCH_IOU_THRESHOLD,
         max_missed_seconds: float = MAX_MISSED_SECONDS,
+        mahalanobis_gate: float = MAHALANOBIS_GATE,
+        max_size_ratio: float = MAX_SIZE_RATIO,
     ) -> None:
         if not 0.0 <= low_threshold < high_threshold <= 1.0:
             raise ValueError("Tracking thresholds must satisfy 0 <= low < high <= 1.")
@@ -106,46 +113,61 @@ class ByteTrack:
         self.low_threshold = low_threshold
         self.iou_threshold = iou_threshold
         self.max_missed_seconds = max_missed_seconds
+        self.mahalanobis_gate = mahalanobis_gate
+        self.max_size_ratio = max_size_ratio
         self._next_id = 1
         self._tracks: dict[int, _Track] = {}
+
+    def _pair_cost(self, track: _Track, detection: dict) -> float | None:
+        if track.class_id != int(detection["class_id"]):
+            return None
+        predicted = track.predicted_box()
+        measured = _measurement(detection)
+        pw, ph = max(1.0, float(track.state[2])), max(1.0, float(track.state[3]))
+        size_ratio = max(measured[2]/pw, pw/measured[2], measured[3]/ph, ph/measured[3])
+        if size_ratio > self.max_size_ratio:
+            return None
+
+        residual = measured[:2] - track.state[:2]
+        innovation_covariance = track.covariance[:2, :2] + np.diag([16.0, 16.0])
+        try:
+            distance_squared = float(residual.T @ np.linalg.solve(innovation_covariance, residual))
+        except np.linalg.LinAlgError:
+            return None
+        if not np.isfinite(distance_squared) or distance_squared > self.mahalanobis_gate**2:
+            return None
+
+        overlap = _iou(predicted, detection)
+        motion_cost = min(1.0, np.sqrt(max(0.0, distance_squared))/self.mahalanobis_gate)
+        if overlap < self.iou_threshold and motion_cost > 0.85:
+            return None
+        return float(0.55*(1.0-overlap) + 0.45*motion_cost)
 
     def _associate(self, track_ids: list[int], detections: list[dict], indices: list[int]) -> list[tuple[int, int]]:
         if not track_ids or not indices:
             return []
-        costs = np.full((len(track_ids), len(indices)), 1_000_000.0)
+        # Explicit per-track dummy columns let the solver leave implausible
+        # detections unmatched instead of forcing an identity switch.
+        costs = np.full((len(track_ids), len(indices)+len(track_ids)), UNMATCHED_COST+1.0)
         for row, track_id in enumerate(track_ids):
-            track = self._tracks[track_id]
-            predicted = track.predicted_box()
+            costs[row, len(indices)+row] = UNMATCHED_COST
             for column, index in enumerate(indices):
-                detection = detections[index]
-                if track.class_id != int(detection["class_id"]):
-                    continue
-                overlap = _iou(predicted, detection)
-                if overlap >= self.iou_threshold:
-                    costs[row, column] = 1.0 - overlap
+                pair_cost = self._pair_cost(self._tracks[track_id], detections[index])
+                if pair_cost is not None and pair_cost < UNMATCHED_COST:
+                    costs[row, column] = pair_cost
         rows, columns = linear_sum_assignment(costs)
-        return [
-            (track_ids[row], indices[column])
-            for row, column in zip(rows.tolist(), columns.tolist())
-            if costs[row, column] < 1_000_000.0
-        ]
+        return [(track_ids[row], indices[column]) for row, column in zip(rows.tolist(), columns.tolist())
+                if column < len(indices) and costs[row, column] < UNMATCHED_COST]
 
-    def update(self, detections: list[dict], delta_seconds: float = 0.5) -> list[dict]:
-        """Return matched detections with stable tracking_id fields.
-
-        Low-confidence detections can maintain an existing track but cannot
-        create a new one. Unmatched low-confidence detections are discarded.
-        """
+    def update(self, detections: list[dict], delta_seconds: float = 0.25) -> list[dict]:
         output = [dict(item) for item in detections]
         delta = max(0.01, float(delta_seconds))
         for track in self._tracks.values():
             track.predict(delta)
 
         high = [i for i, item in enumerate(detections) if float(item["confidence"]) >= self.high_threshold]
-        low = [
-            i for i, item in enumerate(detections)
-            if self.low_threshold <= float(item["confidence"]) < self.high_threshold
-        ]
+        low = [i for i, item in enumerate(detections)
+               if self.low_threshold <= float(item["confidence"]) < self.high_threshold]
         existing_ids = sorted(self._tracks)
         high_matches = self._associate(existing_ids, detections, high)
         matched_tracks = {track_id for track_id, _ in high_matches}
@@ -156,14 +178,13 @@ class ByteTrack:
             output[index]["tracking_id"] = track_id
 
         remaining_ids = [track_id for track_id in existing_ids if track_id not in matched_tracks]
-        low_matches = self._associate(remaining_ids, detections, low)
-        for track_id, index in low_matches:
+        for track_id, index in self._associate(remaining_ids, detections, low):
             matched_tracks.add(track_id)
             matched_detections.add(index)
             self._tracks[track_id].update(detections[index])
             output[index]["tracking_id"] = track_id
 
-        # New tracks are created only from high-confidence detections.
+        # Low-score detections can maintain but never initiate a track.
         for index in high:
             if index in matched_detections:
                 continue
@@ -178,12 +199,10 @@ class ByteTrack:
                 self._tracks[track_id].missed_seconds += delta
                 if self._tracks[track_id].missed_seconds > self.max_missed_seconds:
                     del self._tracks[track_id]
-
         return [item for item in output if item.get("tracking_id") is not None]
 
     @property
     def tracked_entity_count(self) -> int:
-        """Number of distinct track IDs created during this analysis job."""
         return self._next_id - 1
 
     @property
