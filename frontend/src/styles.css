@@ -24,3 +24,17 @@
 .image-lightbox-caption span{font-size:10px;color:#8994a2}
 @media(max-width:700px){.image-lightbox{padding:10px}.image-lightbox-content{gap:12px;padding:48px 10px 14px;border-radius:10px}.image-lightbox-content>img{max-height:calc(100vh - 145px);width:100%}.image-lightbox-close{top:7px;right:7px}}
 
+
+
+/* Full-length annotated video playback */
+.report-empty.has-annotated-video{height:auto;min-height:0;display:block;padding:0 0 8px;text-align:left}
+.annotated-video-block{width:100%;margin:0 0 13px}
+.annotated-video-player{display:block;width:100%;max-height:360px;height:auto;aspect-ratio:16/9;object-fit:contain;background:#050711;border:1px solid #333957;border-radius:8px}
+.annotated-video-toolbar{display:flex;flex-wrap:wrap;align-items:center;gap:8px;margin-top:9px}
+.annotated-video-toolbar>span{display:flex;align-items:center;gap:6px;margin-right:auto;color:#8b9aab;font:9px 'DM Mono';letter-spacing:.55px}
+.annotated-video-toolbar button,.annotated-video-toolbar a{display:inline-flex;align-items:center;justify-content:center;gap:6px;padding:7px 9px;border:1px solid #39345f;border-radius:6px;background:#171831;color:#c9c0ff;text-decoration:none;font:9px 'DM Mono';cursor:pointer}
+.annotated-video-toolbar button:hover,.annotated-video-toolbar a:hover{border-color:#8272f0;background:#211d43;color:#fff}
+.report-empty.has-annotated-video>strong{display:block;margin:8px 0 0;text-align:left}
+.report-empty.has-annotated-video>p{text-align:left;max-width:none}
+.report-empty.has-annotated-video>span:last-child{display:block;margin-top:8px}
+@media(max-width:700px){.annotated-video-toolbar>span{width:100%;margin-right:0}.annotated-video-player{max-height:300px}}
