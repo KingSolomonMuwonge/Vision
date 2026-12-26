@@ -32,6 +32,7 @@ from app.services.object_identity import (
     extract_visual_attributes,
     save_track_thumbnail,
 )
+from app.services.track_reconciliation import reconcile_track_fragments
 
 logger = logging.getLogger(__name__)
 
@@ -270,6 +271,27 @@ def _run_job(job_id: str) -> None:
 
         annotated_video_path: Path | None = None
         annotated_video_warning: str | None = None
+        annotated_video_note: str | None = None
+
+        # Consolidate only strongly supported tracker fragments before profiles,
+        # API timelines and annotated-video labels are generated. ByteTrack's
+        # matching policy and detector thresholds remain unchanged.
+        track_history, track_id_map, merged_track_fragments = reconcile_track_fragments(
+            track_history,
+            fps=fps,
+        )
+        remapped_track_rows = [
+            (canonical_id, job_id, original_id)
+            for original_id, canonical_id in track_id_map.items()
+            if original_id != canonical_id
+        ]
+        if remapped_track_rows:
+            with get_connection() as connection:
+                connection.executemany(
+                    "UPDATE object_detections SET tracking_id = ? WHERE job_id = ? AND tracking_id = ?",
+                    remapped_track_rows,
+                )
+
         renderable_tracks = filter_renderable_tracks(
             track_history,
             confidence_threshold=ANNOTATION_CONFIDENCE_THRESHOLD,
@@ -347,7 +369,7 @@ def _run_job(job_id: str) -> None:
                             message=f"Rendering annotated video ({rendered}/{total} original frames)...",
                         )
 
-                annotated_video_path, rendered_frame_count = render_annotated_video(
+                annotated_video_path, rendered_frame_count, annotated_video_note = render_annotated_video(
                     video_path,
                     output_path,
                     track_history,
@@ -372,13 +394,16 @@ def _run_job(job_id: str) -> None:
             "frames_analyzed": processed_frames,
             "total_detections": total_detections,
             "tracked_entities": annotated_tracks,
-            "tracking_model": "ByteTrack-style Kalman + two-stage association",
+            "raw_tracker_ids": tracker.tracked_entity_count,
+            "merged_track_fragments": merged_track_fragments,
+            "tracking_model": "ByteTrack-style Kalman + two-stage association with conservative fragment reconciliation",
             "annotated_video_frames": rendered_frame_count if annotated_video_path else 0,
             "annotated_tracks": annotated_tracks if annotated_video_path else 0,
             "annotation_confidence_threshold": ANNOTATION_CONFIDENCE_THRESHOLD,
             "annotation_visible_confidence_threshold": TRACK_VISIBLE_CONFIDENCE_THRESHOLD,
             "annotation_min_observations": MIN_TRACK_OBSERVATIONS,
             "annotated_video_warning": annotated_video_warning,
+            "annotated_video_note": annotated_video_note,
             "duration_seconds": round(duration_seconds, 2) if duration_seconds is not None else 0.0,
             "objects_by_class": dict(summary_counts.most_common()),
             "model": model_name,

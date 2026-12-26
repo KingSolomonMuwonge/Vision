@@ -49,6 +49,9 @@ class AnalysisSummary(BaseModel):
     annotation_visible_confidence_threshold: float = 0.10
     annotation_min_observations: int = 2
     annotated_video_warning: str | None = None
+    annotated_video_note: str | None = None
+    raw_tracker_ids: int = 0
+    merged_track_fragments: int = 0
     duration_seconds: float = 0.0
     objects_by_class: dict[str, int] = Field(default_factory=dict)
     model: str = "YOLOX-Nano (COCO)"

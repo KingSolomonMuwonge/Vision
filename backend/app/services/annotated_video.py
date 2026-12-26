@@ -6,6 +6,7 @@ policy and interpolate only across short observation gaps.
 """
 from __future__ import annotations
 
+import logging
 import os
 import shutil
 import subprocess
@@ -13,6 +14,8 @@ from pathlib import Path
 from typing import Callable
 
 import cv2
+
+logger = logging.getLogger(__name__)
 
 BOX_FIELDS = ("x1", "y1", "x2", "y2")
 ANNOTATION_CONFIDENCE_THRESHOLD = min(
@@ -228,7 +231,7 @@ def render_annotated_video(
     confidence_threshold: float = ANNOTATION_CONFIDENCE_THRESHOLD,
     minimum_observations: int = MIN_TRACK_OBSERVATIONS,
     max_interpolation_gap_seconds: float = MAX_INTERPOLATION_GAP_SECONDS,
-) -> tuple[Path, int]:
+) -> tuple[Path, int, str | None]:
     """Render confirmed interpolated tracks at source FPS and mux original audio."""
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
@@ -307,11 +310,14 @@ def render_annotated_video(
         capture.release()
 
         command = [
-            ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
+            ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+            "-filter_threads", "1",
             "-i", str(silent_path), "-i", str(source_path),
             "-map", "0:v:0", "-map", "1:a?",
-            "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
-            "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k",
+            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "24",
+            "-threads", "1", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-b:a", "96k", "-threads", "1",
+            "-max_muxing_queue_size", "1024",
             "-movflags", "+faststart", "-shortest", str(encoded_path),
         ]
         try:
@@ -321,12 +327,59 @@ def render_annotated_video(
         except OSError as error:
             raise RuntimeError(f"Could not start FFmpeg: {error}") from error
 
-        if result.returncode != 0 or not encoded_path.is_file() or encoded_path.stat().st_size == 0:
-            detail = (result.stderr or result.stdout or "unknown FFmpeg error").strip()
-            raise RuntimeError(f"FFmpeg could not encode the annotated MP4: {detail[-1200:]}")
+        def describe_failure(process_result: subprocess.CompletedProcess) -> str:
+            detail = (process_result.stderr or process_result.stdout or "").strip()
+            if not detail:
+                detail = f"exit code {process_result.returncode}; no diagnostic output"
+            return detail[-1200:]
+
+        video_note: str | None = None
+        output_is_valid = (
+            result.returncode == 0
+            and encoded_path.is_file()
+            and encoded_path.stat().st_size > 0
+        )
+        if not output_is_valid:
+            mux_failure = describe_failure(result)
+            logger.warning(
+                "FFmpeg audio-mux encode failed for %s (%s); retrying video-only: %s",
+                source_path.name,
+                result.returncode,
+                mux_failure,
+            )
+            encoded_path.unlink(missing_ok=True)
+            fallback_command = [
+                ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+                "-filter_threads", "1",
+                "-i", str(silent_path),
+                "-map", "0:v:0", "-an",
+                "-c:v", "libx264", "-preset", "ultrafast", "-crf", "25",
+                "-threads", "1", "-pix_fmt", "yuv420p",
+                "-movflags", "+faststart", str(encoded_path),
+            ]
+            fallback_result = subprocess.run(
+                fallback_command, check=False, capture_output=True, text=True, timeout=None
+            )
+            fallback_is_valid = (
+                fallback_result.returncode == 0
+                and encoded_path.is_file()
+                and encoded_path.stat().st_size > 0
+            )
+            if not fallback_is_valid:
+                fallback_failure = describe_failure(fallback_result)
+                raise RuntimeError(
+                    "FFmpeg could not encode the annotated MP4. "
+                    f"Audio-mux attempt: {mux_failure}. "
+                    f"Video-only retry: {fallback_failure}."
+                )
+            video_note = (
+                "The annotated MP4 is ready, but the original audio could not be retained. "
+                "The video was successfully generated without audio."
+            )
+            logger.warning("Generated video-only annotated MP4 for %s", source_path.name)
 
         encoded_path.replace(output_path)
-        return output_path, rendered_frames
+        return output_path, rendered_frames, video_note
     finally:
         if writer is not None:
             writer.release()
