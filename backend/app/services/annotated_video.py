@@ -18,7 +18,7 @@ BOX_FIELDS = ("x1", "y1", "x2", "y2")
 ANNOTATION_CONFIDENCE_THRESHOLD = min(
     1.0, max(0.0, float(os.getenv("VISION_ANNOTATION_CONFIDENCE", "0.35")))
 )
-TRACK_VISIBLE_CONFIDENCE_THRESHOLD = min(1.0, max(0.0, float(os.getenv("VISION_TRACK_VISIBLE_CONFIDENCE", str(ANNOTATION_CONFIDENCE_THRESHOLD)))))
+TRACK_VISIBLE_CONFIDENCE_THRESHOLD = ANNOTATION_CONFIDENCE_THRESHOLD
 
 MIN_TRACK_OBSERVATIONS = max(1, int(os.getenv("VISION_ANNOTATION_MIN_OBSERVATIONS", "2")))
 MAX_INTERPOLATION_GAP_SECONDS = max(
@@ -40,12 +40,11 @@ def filter_renderable_tracks(
     minimum_observations: int = MIN_TRACK_OBSERVATIONS,
     minimum_visible_confidence: float = TRACK_VISIBLE_CONFIDENCE_THRESHOLD,
 ) -> dict[int, list[dict]]:
-    """Keep every detector-matched observation after a track is established.
+    """Keep only confidence-qualified detector observations for confirmed tracks.
 
-    Confidence is used to confirm the identity once, not to repeatedly decide
-    whether an already-confirmed object remains visible. New identities still
-    need at least one strong observation and the configured number of actual
-    matched detections. Predicted/EST observations remain excluded.
+    Every displayed observation must meet the visible confidence floor. A track
+    must also have a confirming detection and the configured number of qualifying
+    matches. Predicted/EST observations remain excluded.
     """
     confirmation_threshold = min(1.0, max(0.0, float(confidence_threshold)))
     minimum = max(1, int(minimum_observations))
