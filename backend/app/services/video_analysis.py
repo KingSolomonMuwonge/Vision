@@ -177,7 +177,7 @@ def _run_job(job_id: str) -> None:
             if not ok or frame is None:
                 continue
 
-            detections, model_name = detect_objects(frame)
+            detections, model_name = detect_objects(frame, confidence_threshold=ANNOTATION_CONFIDENCE_THRESHOLD)
             detections = detections[:MAX_DETECTIONS_PER_FRAME]
             detections = tracker.update(detections, delta_seconds=actual_sampling_interval)
             frame_height, frame_width = frame.shape[:2]
