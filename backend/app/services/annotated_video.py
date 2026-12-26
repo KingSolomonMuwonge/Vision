@@ -62,7 +62,10 @@ def filter_renderable_tracks(
         visible = [
             dict(item)
             for item in ordered
-            if float(item.get("confidence", 0.0)) >= visible_threshold
+            if (
+                bool(item.get("predicted"))
+                or float(item.get("confidence", 0.0)) >= visible_threshold
+            )
             and all(field in item for field in BOX_FIELDS)
         ]
         has_confirming_detection = any(
@@ -137,6 +140,7 @@ def interpolate_track_boxes(
                 float(left["confidence"])
                 + (float(right["confidence"]) - float(left["confidence"])) * ratio
             ),
+            "predicted": bool(left.get("predicted") or right.get("predicted")),
         }
         for field in BOX_FIELDS:
             item[field] = (
@@ -162,7 +166,8 @@ def _draw_track(frame, item: dict) -> None:
     font_thickness = max(1, thickness)
     cv2.rectangle(frame, (x1, y1), (x2, y2), color, thickness)
 
-    label = f'{item["class_name"].upper()} #{item["tracking_id"]} {float(item["confidence"]):.0%}'
+    estimate = " EST" if item.get("predicted") else ""
+    label = f'{item["class_name"].upper()} #{item["tracking_id"]}{estimate} {float(item["confidence"]):.0%}'
     (text_width, text_height), baseline = cv2.getTextSize(
         label, cv2.FONT_HERSHEY_SIMPLEX, font_scale, font_thickness
     )
