@@ -17,6 +17,7 @@ import cv2
 
 from app.services.annotated_video import (
     ANNOTATION_CONFIDENCE_THRESHOLD,
+    TRACK_VISIBLE_CONFIDENCE_THRESHOLD,
     MAX_INTERPOLATION_GAP_SECONDS,
     MIN_TRACK_OBSERVATIONS,
     filter_renderable_tracks,
@@ -29,8 +30,8 @@ from app.services.object_tracking import ByteTrack, LOW_SCORE_THRESHOLD
 
 logger = logging.getLogger(__name__)
 
-FRAME_INTERVAL_SECONDS = max(0.25, float(os.getenv("VISION_FRAME_INTERVAL_SECONDS", "0.5")))
-MAX_ANALYSIS_FRAMES = max(1, int(os.getenv("VISION_MAX_ANALYSIS_FRAMES", "240")))
+FRAME_INTERVAL_SECONDS = max(0.25, float(os.getenv("VISION_FRAME_INTERVAL_SECONDS", "0.25")))
+MAX_ANALYSIS_FRAMES = max(1, int(os.getenv("VISION_MAX_ANALYSIS_FRAMES", "360")))
 MAX_DETECTIONS_PER_FRAME = max(1, int(os.getenv("VISION_MAX_DETECTIONS_PER_FRAME", "50")))
 
 
@@ -335,11 +336,12 @@ def _run_job(job_id: str) -> None:
         summary = {
             "frames_analyzed": processed_frames,
             "total_detections": total_detections,
-            "tracked_entities": tracker.tracked_entity_count,
+            "tracked_entities": annotated_tracks,
             "tracking_model": "ByteTrack-style Kalman + two-stage association",
             "annotated_video_frames": rendered_frame_count if annotated_video_path else 0,
             "annotated_tracks": annotated_tracks if annotated_video_path else 0,
             "annotation_confidence_threshold": ANNOTATION_CONFIDENCE_THRESHOLD,
+            "annotation_visible_confidence_threshold": TRACK_VISIBLE_CONFIDENCE_THRESHOLD,
             "annotation_min_observations": MIN_TRACK_OBSERVATIONS,
             "annotated_video_warning": annotated_video_warning,
             "duration_seconds": round(duration_seconds, 2) if duration_seconds is not None else 0.0,
