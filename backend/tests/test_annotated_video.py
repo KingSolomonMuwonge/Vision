@@ -2,7 +2,7 @@ from __future__ import annotations
 
 import unittest
 
-from app.services.annotated_video import interpolate_track_boxes
+from app.services.annotated_video import filter_renderable_tracks, interpolate_track_boxes
 
 
 def observation(frame: int, x1: float, x2: float) -> dict:
@@ -41,6 +41,22 @@ class AnnotatedVideoInterpolationTests(unittest.TestCase):
         positions = {item["tracking_id"]: item["x1"] for item in boxes}
         self.assertAlmostEqual(positions[1], 50.0)
         self.assertAlmostEqual(positions[2], 150.0)
+
+
+    def test_render_filter_removes_low_confidence_and_one_off_tracks(self) -> None:
+        history = {
+            1: [observation(0, 0, 20) | {"confidence": 0.42}, observation(10, 20, 40) | {"confidence": 0.36}],
+            2: [observation(0, 10, 30) | {"confidence": 0.8}],
+            3: [observation(0, 20, 40) | {"confidence": 0.7}, observation(10, 30, 50) | {"confidence": 0.9}],
+        }
+        filtered = filter_renderable_tracks(history, confidence_threshold=0.45, minimum_observations=2)
+        self.assertEqual(set(filtered), {3})
+        self.assertEqual(len(filtered[3]), 2)
+
+    def test_long_gap_is_not_interpolated(self) -> None:
+        history = {4: [observation(0, 0, 20), observation(100, 100, 120)]}
+        self.assertEqual(interpolate_track_boxes(history, 50, max_gap_frames=30), [])
+        self.assertEqual(interpolate_track_boxes(history, 0, max_gap_frames=30)[0]["tracking_id"], 4)
 
     def test_single_observation_is_drawn_only_on_its_source_frame(self) -> None:
         history = {9: [observation(6, 20, 40)]}
