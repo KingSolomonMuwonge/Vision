@@ -192,6 +192,21 @@ def _run_job(job_id: str) -> None:
                     "x2": float(item["x2"]),
                     "y2": float(item["y2"]),
                 })
+
+            # Add short-lived Kalman predictions only to the rendering history.
+            # They do not inflate persisted detector observations or event counts.
+            for item in tracker.predicted_observations():
+                tracking_id = int(item["tracking_id"])
+                track_history.setdefault(tracking_id, []).append({
+                    "frame_number": frame_number,
+                    "class_name": item["class_name"],
+                    "confidence": float(item["confidence"]),
+                    "x1": float(item["x1"]),
+                    "y1": float(item["y1"]),
+                    "x2": float(item["x2"]),
+                    "y2": float(item["y2"]),
+                    "predicted": True,
+                })
             timestamp_seconds = frame_number / fps
             rows = []
 
