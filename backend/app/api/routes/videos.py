@@ -86,6 +86,11 @@ def _read_analysis_job(job_id: str) -> AnalysisJobRead:
         if annotated_path and annotated_path.is_file()
         else None
     )
+    annotated_video_download_url = (
+        f"/api/v1/videos/jobs/{job_id}/annotated-video/download"
+        if annotated_path and annotated_path.is_file()
+        else None
+    )
     detections = [ObjectDetectionRead(**dict(item)) for item in detection_rows]
 
     return AnalysisJobRead(
@@ -105,6 +110,7 @@ def _read_analysis_job(job_id: str) -> AnalysisJobRead:
         detections_truncated=int(row["detection_count"] or 0) > len(detections),
         preview_url=preview_url,
         annotated_video_url=annotated_video_url,
+        annotated_video_download_url=annotated_video_download_url,
         error=row["error"],
     )
 
