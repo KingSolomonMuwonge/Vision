@@ -68,4 +68,5 @@ class AnalysisJobRead(BaseModel):
     detections_truncated: bool = False
     preview_url: str | None = None
     annotated_video_url: str | None = None
+    annotated_video_download_url: str | None = None
     error: str | None = None
