@@ -6,6 +6,7 @@ import logging
 import math
 import os
 import sqlite3
+import shutil
 import time
 from collections import Counter
 from datetime import UTC, datetime
@@ -14,6 +15,7 @@ from uuid import uuid4
 
 import cv2
 
+from app.services.annotated_video import render_annotated_video
 from app.services.database import DATA_DIR, get_connection
 from app.services.object_detection import detect_objects
 from app.services.object_tracking import ByteTrack, LOW_SCORE_THRESHOLD
@@ -139,6 +141,7 @@ def _run_job(job_id: str) -> None:
         preview_path: Path | None = None
         model_name = "YOLOX-Nano (COCO)"
         tracker = ByteTrack()
+        track_history: dict[int, list[dict]] = {}
 
         if frame_positions:
             frames_to_process = ((position, None) for position in frame_positions)
@@ -170,6 +173,17 @@ def _run_job(job_id: str) -> None:
             detections = detections[:MAX_DETECTIONS_PER_FRAME]
             detections = tracker.update(detections, delta_seconds=actual_sampling_interval)
             frame_height, frame_width = frame.shape[:2]
+            for item in detections:
+                tracking_id = int(item["tracking_id"])
+                track_history.setdefault(tracking_id, []).append({
+                    "frame_number": frame_number,
+                    "class_name": item["class_name"],
+                    "confidence": float(item["confidence"]),
+                    "x1": float(item["x1"]),
+                    "y1": float(item["y1"]),
+                    "x2": float(item["x2"]),
+                    "y2": float(item["y2"]),
+                })
             timestamp_seconds = frame_number / fps
             rows = []
 
@@ -234,11 +248,61 @@ def _run_job(job_id: str) -> None:
         if frame_count <= 0:
             planned_frames = processed_frames
 
+        annotated_video_path: Path | None = None
+        annotated_video_warning: str | None = None
+        source_size_bytes = video_path.stat().st_size
+        minimum_free_bytes = int(source_size_bytes * 2.0) + 32 * 1024 * 1024
+        free_bytes = shutil.disk_usage(DATA_DIR).free
+
+        if free_bytes < minimum_free_bytes:
+            annotated_video_warning = (
+                "There is not enough free space on the Railway volume to render a second video copy. "
+                f"Available: {free_bytes // (1024 * 1024)} MB; "
+                f"estimated required: {minimum_free_bytes // (1024 * 1024)} MB."
+            )
+            logger.warning("Skipping annotated video for job %s: %s", job_id, annotated_video_warning)
+        else:
+            _set_job(
+                job_id,
+                progress=max(90.0, min(98.0, float(processed_frames) / max(planned_frames, 1) * 90.0)),
+                message="Rendering the complete annotated video with interpolated tracking boxes...",
+            )
+            try:
+                output_path = DATA_DIR / "analysis" / job_id / "annotated.mp4"
+
+                def report_render_progress(rendered: int, total: int) -> None:
+                    if total > 0:
+                        render_progress = 90.0 + min(8.0, rendered / total * 8.0)
+                        _set_job(
+                            job_id,
+                            progress=render_progress,
+                            message=f"Rendering annotated video ({rendered}/{total} original frames)...",
+                        )
+
+                annotated_video_path, rendered_frame_count = render_annotated_video(
+                    video_path,
+                    output_path,
+                    track_history,
+                    progress_callback=report_render_progress,
+                )
+                logger.info(
+                    "Rendered annotated video for job %s: %s frames, %s tracked IDs",
+                    job_id,
+                    rendered_frame_count,
+                    tracker.tracked_entity_count,
+                )
+            except Exception as error:
+                logger.exception("Could not render annotated video for job %s", job_id)
+                annotated_video_warning = str(error)[:1000]
+                annotated_video_path = None
+
         summary = {
             "frames_analyzed": processed_frames,
             "total_detections": total_detections,
             "tracked_entities": tracker.tracked_entity_count,
             "tracking_model": "ByteTrack-style Kalman + two-stage association",
+            "annotated_video_frames": rendered_frame_count if annotated_video_path else 0,
+            "annotated_video_warning": annotated_video_warning,
             "duration_seconds": round(duration_seconds, 2) if duration_seconds is not None else 0.0,
             "objects_by_class": dict(summary_counts.most_common()),
             "model": model_name,
@@ -271,7 +335,15 @@ def _run_job(job_id: str) -> None:
             detection_count=total_detections,
             summary_json=json.dumps(summary),
             model_name=model_name,
-            message=final_message,
+            message=(
+                final_message + " The full annotated MP4 is ready for playback."
+                if annotated_video_path else
+                final_message + (
+                    " Annotated video was not generated: " + annotated_video_warning
+                    if annotated_video_warning else ""
+                )
+            ),
+            annotated_video_path=str(annotated_video_path) if annotated_video_path else None,
             error=None,
             completed_at=_now(),
         )
