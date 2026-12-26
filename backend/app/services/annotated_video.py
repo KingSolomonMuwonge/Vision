@@ -62,10 +62,8 @@ def filter_renderable_tracks(
         visible = [
             dict(item)
             for item in ordered
-            if (
-                bool(item.get("predicted"))
-                or float(item.get("confidence", 0.0)) >= visible_threshold
-            )
+            if not bool(item.get("predicted"))
+            and float(item.get("confidence", 0.0)) >= visible_threshold
             and all(field in item for field in BOX_FIELDS)
         ]
         matched_observations = [
@@ -170,8 +168,7 @@ def _draw_track(frame, item: dict) -> None:
     font_thickness = max(1, thickness)
     cv2.rectangle(frame, (x1, y1), (x2, y2), color, thickness)
 
-    estimate = " EST" if item.get("predicted") else ""
-    label = f'{item["class_name"].upper()} #{item["tracking_id"]}{estimate} {float(item["confidence"]):.0%}'
+    label = f'{item["class_name"].upper()} #{item["tracking_id"]} {float(item["confidence"]):.0%}'
     (text_width, text_height), baseline = cv2.getTextSize(
         label, cv2.FONT_HERSHEY_SIMPLEX, font_scale, font_thickness
     )
