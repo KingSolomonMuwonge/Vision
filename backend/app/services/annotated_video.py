@@ -1,12 +1,12 @@
-"""Render a complete annotated MP4 from tracked sample-frame observations.
+"""Render a complete annotated MP4 from confirmed tracked observations.
 
-Object detection runs on sampled frames to keep CPU usage bounded. Bounding
-boxes are linearly interpolated between observations of the same track and
-drawn on every original video frame. This creates smooth playback without
-claiming that the detector ran on every source frame.
+Detection and association run only on sampled frames. Low-confidence boxes remain
+available to ByteTrack internally, but exported overlays use a stricter display
+policy and interpolate only across short observation gaps.
 """
 from __future__ import annotations
 
+import os
 import shutil
 import subprocess
 from pathlib import Path
@@ -14,14 +14,55 @@ from typing import Callable
 
 import cv2
 
-
 BOX_FIELDS = ("x1", "y1", "x2", "y2")
+ANNOTATION_CONFIDENCE_THRESHOLD = min(
+    1.0, max(0.0, float(os.getenv("VISION_ANNOTATION_CONFIDENCE", "0.45")))
+)
+MIN_TRACK_OBSERVATIONS = max(1, int(os.getenv("VISION_ANNOTATION_MIN_OBSERVATIONS", "2")))
+MAX_INTERPOLATION_GAP_SECONDS = max(
+    0.25, float(os.getenv("VISION_ANNOTATION_MAX_GAP_SECONDS", "1.25"))
+)
+_TRACK_COLORS = (
+    (117, 211, 173),
+    (255, 184, 92),
+    (178, 157, 255),
+    (92, 205, 255),
+    (255, 132, 170),
+    (174, 226, 112),
+)
+
+
+def filter_renderable_tracks(
+    track_history: dict[int, list[dict]],
+    confidence_threshold: float = ANNOTATION_CONFIDENCE_THRESHOLD,
+    minimum_observations: int = MIN_TRACK_OBSERVATIONS,
+) -> dict[int, list[dict]]:
+    """Keep tracks with enough confident observations for a stable overlay.
+
+    This filter is applied only to rendering. All high/low-confidence matches
+    remain in the tracker and analysis records, so a weak observation can still
+    help ByteTrack maintain an existing identity.
+    """
+    threshold = min(1.0, max(0.0, float(confidence_threshold)))
+    minimum = max(1, int(minimum_observations))
+    renderable: dict[int, list[dict]] = {}
+    for track_id, observations in track_history.items():
+        confident = [
+            dict(item)
+            for item in sorted(observations, key=lambda item: int(item["frame_number"]))
+            if float(item.get("confidence", 0.0)) >= threshold
+            and all(field in item for field in BOX_FIELDS)
+        ]
+        if len(confident) >= minimum:
+            renderable[int(track_id)] = confident
+    return renderable
 
 
 def interpolate_track_boxes(
     track_history: dict[int, list[dict]],
     frame_number: int,
     cursors: dict[int, int] | None = None,
+    max_gap_frames: int | None = None,
 ) -> list[dict]:
     """Return boxes for one source frame, interpolated between sampled detections."""
     if cursors is None:
@@ -42,11 +83,10 @@ def interpolate_track_boxes(
 
         left = observations[cursor]
         if len(observations) == 1:
-            if frame_number != int(left["frame_number"]):
-                continue
-            item = dict(left)
-            item["tracking_id"] = track_id
-            visible.append(item)
+            if frame_number == int(left["frame_number"]):
+                item = dict(left)
+                item["tracking_id"] = track_id
+                visible.append(item)
             continue
 
         if cursor + 1 >= len(observations):
@@ -61,9 +101,18 @@ def interpolate_track_boxes(
         end_frame = int(right["frame_number"])
         if frame_number < start_frame or frame_number > end_frame:
             continue
+        gap = end_frame - start_frame
+        if max_gap_frames is not None and gap > max_gap_frames:
+            # Do not invent a long trajectory across an extended disappearance.
+            if frame_number not in (start_frame, end_frame):
+                continue
+            endpoint = left if frame_number == start_frame else right
+            item = dict(endpoint)
+            item["tracking_id"] = track_id
+            visible.append(item)
+            continue
 
-        span = max(1, end_frame - start_frame)
-        ratio = (frame_number - start_frame) / span
+        ratio = (frame_number - start_frame) / max(1, gap)
         item = {
             "tracking_id": track_id,
             "class_name": left["class_name"],
@@ -82,30 +131,44 @@ def interpolate_track_boxes(
 
 
 def _draw_track(frame, item: dict) -> None:
-    x1, y1 = int(round(item["x1"])), int(round(item["y1"]))
-    x2, y2 = int(round(item["x2"])), int(round(item["y2"]))
-    color = (117, 211, 173)
-    cv2.rectangle(frame, (x1, y1), (x2, y2), color, 2)
+    height, width = frame.shape[:2]
+    x1 = max(0, min(width - 1, int(round(item["x1"]))))
+    y1 = max(0, min(height - 1, int(round(item["y1"]))))
+    x2 = max(0, min(width - 1, int(round(item["x2"]))))
+    y2 = max(0, min(height - 1, int(round(item["y2"]))))
+    if x2 <= x1 or y2 <= y1:
+        return
+
+    color = _TRACK_COLORS[(int(item["tracking_id"]) - 1) % len(_TRACK_COLORS)]
+    thickness = max(2, round(min(width, height) / 500))
+    font_scale = max(0.48, min(0.68, width / 900))
+    font_thickness = max(1, thickness)
+    cv2.rectangle(frame, (x1, y1), (x2, y2), color, thickness)
+
     label = f'{item["class_name"].upper()} #{item["tracking_id"]} {float(item["confidence"]):.0%}'
-    text_y = max(20, y1 - 7)
     (text_width, text_height), baseline = cv2.getTextSize(
-        label, cv2.FONT_HERSHEY_SIMPLEX, 0.52, 2
+        label, cv2.FONT_HERSHEY_SIMPLEX, font_scale, font_thickness
     )
+    label_x = min(max(0, x1), max(0, width - text_width - 10))
+    label_top = y1 - text_height - baseline - 8
+    if label_top < 0:
+        label_top = min(height - text_height - baseline - 4, y2 + 3)
+    label_bottom = min(height - 1, label_top + text_height + baseline + 8)
     cv2.rectangle(
         frame,
-        (x1, max(0, text_y - text_height - baseline - 5)),
-        (x1 + text_width + 8, text_y + 2),
+        (label_x, max(0, label_top)),
+        (min(width - 1, label_x + text_width + 10), label_bottom),
         (12, 18, 31),
         -1,
     )
     cv2.putText(
         frame,
         label,
-        (x1 + 4, text_y - 2),
+        (label_x + 5, min(height - 2, label_top + text_height + 2)),
         cv2.FONT_HERSHEY_SIMPLEX,
-        0.52,
+        font_scale,
         color,
-        2,
+        font_thickness,
         cv2.LINE_AA,
     )
 
@@ -115,8 +178,11 @@ def render_annotated_video(
     output_path: Path,
     track_history: dict[int, list[dict]],
     progress_callback: Callable[[int, int], None] | None = None,
+    confidence_threshold: float = ANNOTATION_CONFIDENCE_THRESHOLD,
+    minimum_observations: int = MIN_TRACK_OBSERVATIONS,
+    max_interpolation_gap_seconds: float = MAX_INTERPOLATION_GAP_SECONDS,
 ) -> tuple[Path, int]:
-    """Render interpolated track overlays at the source FPS and mux original audio."""
+    """Render confirmed interpolated tracks at source FPS and mux original audio."""
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
         raise RuntimeError("FFmpeg is not installed; cannot encode a browser-compatible annotated MP4.")
@@ -141,13 +207,18 @@ def render_annotated_video(
         if not ok or first_frame is None:
             raise RuntimeError("No readable frames were available for annotated-video rendering.")
 
+        render_tracks = filter_renderable_tracks(
+            track_history,
+            confidence_threshold=confidence_threshold,
+            minimum_observations=minimum_observations,
+        )
+        max_gap_frames = max(1, int(round(fps * max(0.25, max_interpolation_gap_seconds))))
+
         height, width = first_frame.shape[:2]
         output_width = width + (width % 2)
         output_height = height + (height % 2)
         fourcc = cv2.VideoWriter_fourcc(*"mp4v")
-        writer = cv2.VideoWriter(
-            str(silent_path), fourcc, fps, (output_width, output_height)
-        )
+        writer = cv2.VideoWriter(str(silent_path), fourcc, fps, (output_width, output_height))
         if not writer.isOpened():
             raise RuntimeError("OpenCV could not initialize the annotated-video encoder.")
 
@@ -157,18 +228,18 @@ def render_annotated_video(
         callback_interval = max(1, total_frames // 10) if total_frames else 100
 
         while True:
-            for item in interpolate_track_boxes(track_history, frame_number, cursors):
+            for item in interpolate_track_boxes(
+                render_tracks,
+                frame_number,
+                cursors,
+                max_gap_frames=max_gap_frames,
+            ):
                 _draw_track(frame, item)
 
             if output_width != width or output_height != height:
                 frame = cv2.copyMakeBorder(
-                    frame,
-                    0,
-                    output_height - height,
-                    0,
-                    output_width - width,
-                    cv2.BORDER_CONSTANT,
-                    value=(0, 0, 0),
+                    frame, 0, output_height - height, 0, output_width - width,
+                    cv2.BORDER_CONSTANT, value=(0, 0, 0),
                 )
             writer.write(frame)
             rendered_frames += 1
@@ -189,43 +260,16 @@ def render_annotated_video(
         capture.release()
 
         command = [
-            ffmpeg,
-            "-hide_banner",
-            "-loglevel",
-            "error",
-            "-y",
-            "-i",
-            str(silent_path),
-            "-i",
-            str(source_path),
-            "-map",
-            "0:v:0",
-            "-map",
-            "1:a?",
-            "-c:v",
-            "libx264",
-            "-preset",
-            "veryfast",
-            "-crf",
-            "23",
-            "-pix_fmt",
-            "yuv420p",
-            "-c:a",
-            "aac",
-            "-b:a",
-            "128k",
-            "-movflags",
-            "+faststart",
-            "-shortest",
-            str(encoded_path),
+            ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
+            "-i", str(silent_path), "-i", str(source_path),
+            "-map", "0:v:0", "-map", "1:a?",
+            "-c:v", "libx264", "-preset", "veryfast", "-crf", "23",
+            "-pix_fmt", "yuv420p", "-c:a", "aac", "-b:a", "128k",
+            "-movflags", "+faststart", "-shortest", str(encoded_path),
         ]
         try:
             result = subprocess.run(
-                command,
-                check=False,
-                capture_output=True,
-                text=True,
-                timeout=None,
+                command, check=False, capture_output=True, text=True, timeout=None
             )
         except OSError as error:
             raise RuntimeError(f"Could not start FFmpeg: {error}") from error
