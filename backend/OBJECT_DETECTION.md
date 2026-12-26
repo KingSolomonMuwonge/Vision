@@ -25,7 +25,7 @@ References:
 - Input: images, float32 [1, 3, 416, 416].
 - Preprocessing: top-left anchored letterbox; resize using r = min(416 / h, 416 / w), bilinear interpolation, pad the right and bottom with pixel value 114. Preserve BGR channel order and raw 0–255 values; transpose to NCHW.
 - Output: output, float32 [1, 3549, 85]. Each row is [x, y, w, h, objectness, 80 class scores].
-- Decode the 3549 points over strides 8, 16 and 32 in row-major grid order. Apply the grid/stride transform, multiply objectness by the highest class score, map the boxes back through the letterbox scale, then class-agnostic NMS at IoU 0.45.
+- Decode the 3549 points over strides 8, 16 and 32 in row-major grid order. Apply the grid/stride transform, multiply objectness by the highest class score, map the boxes back through the letterbox scale, then class-aware NMS at IoU 0.45 so overlapping detections from different classes do not suppress one another.
 - The exported model already applies sigmoid to objectness and class scores. No additional sigmoid is applied in Vision.
 
 ## What is implemented
