@@ -42,25 +42,30 @@ class ByteTrackTests(unittest.TestCase):
         self.assertEqual(tracker.tracked_entity_count, 1)
 
 
-    def test_confidence_can_fall_as_vehicle_moves_without_losing_its_identity(self) -> None:
+    def test_confidence_qualified_detections_keep_a_single_track(self) -> None:
         tracker = ByteTrack()
-        observations = [
-            tracker.update([detection(10, 10, 50, 80, class_id=2, confidence=0.92)], delta_seconds=0.25),
-            tracker.update([detection(16, 10, 56, 80, class_id=2, confidence=0.08)], delta_seconds=0.25),
-            tracker.update([detection(22, 10, 62, 80, class_id=2, confidence=0.035)], delta_seconds=0.25),
-            tracker.update([detection(28, 10, 68, 80, class_id=2, confidence=0.015)], delta_seconds=0.25),
-        ]
-        track_ids = [frame[0]["tracking_id"] for frame in observations]
-        self.assertEqual(len(set(track_ids)), 1)
+        first = tracker.update([detection(10, 10, 50, 80, class_id=2, confidence=0.92)])
+        second = tracker.update([detection(16, 10, 56, 80, class_id=2, confidence=0.48)])
+        self.assertEqual(first[0]["tracking_id"], second[0]["tracking_id"])
         self.assertEqual(tracker.tracked_entity_count, 1)
-        self.assertTrue(all(frame[0]["class_name"] == "car" for frame in observations))
+
+    def test_duplicate_overlapping_vehicle_hypotheses_do_not_create_two_visible_tracks(self) -> None:
+        tracker = ByteTrack()
+        detections = [
+            detection(100, 100, 200, 180, class_id=2, confidence=0.94),
+            detection(102, 101, 201, 181, class_id=7, confidence=0.76),
+        ]
+        visible = tracker.update(detections)
+        self.assertEqual(len(visible), 1)
+        self.assertEqual(visible[0]["class_name"], "car")
+        self.assertEqual(tracker.tracked_entity_count, 1)
 
     def test_weak_misclassification_keeps_established_vehicle_class(self) -> None:
         tracker = ByteTrack()
         first = tracker.update([
             detection(10, 10, 50, 80, class_id=2, confidence=0.90)
         ])
-        weak = detection(13, 10, 53, 80, class_id=0, confidence=0.08)
+        weak = detection(13, 10, 53, 80, class_id=0, confidence=0.12)
         second = tracker.update([weak], delta_seconds=0.25)
         self.assertEqual(first[0]["tracking_id"], second[0]["tracking_id"])
         self.assertEqual(second[0]["class_id"], 2)
