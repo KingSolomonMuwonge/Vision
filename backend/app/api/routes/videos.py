@@ -80,6 +80,12 @@ def _read_analysis_job(job_id: str) -> AnalysisJobRead:
         if preview_path and preview_path.is_file()
         else None
     )
+    annotated_path = Path(row["annotated_video_path"]) if row["annotated_video_path"] else None
+    annotated_video_url = (
+        f"/api/v1/videos/jobs/{job_id}/annotated-video"
+        if annotated_path and annotated_path.is_file()
+        else None
+    )
     detections = [ObjectDetectionRead(**dict(item)) for item in detection_rows]
 
     return AnalysisJobRead(
@@ -98,6 +104,7 @@ def _read_analysis_job(job_id: str) -> AnalysisJobRead:
         detections=detections,
         detections_truncated=int(row["detection_count"] or 0) > len(detections),
         preview_url=preview_url,
+        annotated_video_url=annotated_video_url,
         error=row["error"],
     )
 
@@ -485,4 +492,41 @@ async def get_analysis_preview(job_id: str) -> FileResponse:
         resolved_preview,
         media_type="image/jpeg",
         filename=f"vision-{job_id}-preview.jpg",
+    )
+
+
+
+def _get_annotated_video_path(job_id: str) -> Path:
+    with get_connection() as connection:
+        row = connection.execute(
+            "SELECT annotated_video_path FROM analysis_jobs WHERE id = ?", (job_id,)
+        ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Analysis job not found")
+    if not row["annotated_video_path"]:
+        raise HTTPException(status_code=404, detail="The annotated video is not ready for this analysis")
+    video_path = Path(row["annotated_video_path"])
+    allowed_root = (DATA_DIR / "analysis").resolve()
+    resolved_video = video_path.resolve()
+    if allowed_root not in resolved_video.parents or not resolved_video.is_file():
+        raise HTTPException(status_code=404, detail="Annotated video file is missing")
+    return resolved_video
+
+
+@router.get("/jobs/{job_id}/annotated-video")
+async def get_annotated_video(job_id: str) -> FileResponse:
+    """Stream the complete annotated MP4 for inline browser playback."""
+    return FileResponse(
+        _get_annotated_video_path(job_id),
+        media_type="video/mp4",
+    )
+
+
+@router.get("/jobs/{job_id}/annotated-video/download")
+async def download_annotated_video(job_id: str) -> FileResponse:
+    """Download the complete annotated MP4."""
+    return FileResponse(
+        _get_annotated_video_path(job_id),
+        media_type="video/mp4",
+        filename=f"vision-{job_id}-annotated.mp4",
     )
