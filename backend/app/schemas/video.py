@@ -52,6 +52,9 @@ class AnalysisSummary(BaseModel):
     annotated_video_note: str | None = None
     raw_tracker_ids: int = 0
     merged_track_fragments: int = 0
+    identity_engine: str = "video-local object association"
+    camera_motion_compensation: dict[str, float | int] = Field(default_factory=dict)
+    reidentification_models: dict = Field(default_factory=dict)
     duration_seconds: float = 0.0
     objects_by_class: dict[str, int] = Field(default_factory=dict)
     model: str = "YOLOX-Nano (COCO)"
@@ -70,6 +73,12 @@ class ObjectPathPoint(BaseModel):
 
 class ObjectIdentityRead(BaseModel):
     tracking_id: int
+    # Defaults keep previously completed analysis jobs readable after rollout.
+    object_id: str = ""
+    tracklet_count: int = 1
+    tracklet_ids: list[int] = Field(default_factory=list)
+    identity_confidence: float = 1.0
+    identity_method: str = "legacy single tracking segment"
     class_id: int
     class_name: str
     class_tracking_id: int

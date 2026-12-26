@@ -15,6 +15,13 @@ MAHALANOBIS_GATE = max(3.0, float(os.getenv("VISION_TRACK_MAHALANOBIS_GATE", "7.
 MAX_SIZE_RATIO = max(1.2, float(os.getenv("VISION_TRACK_MAX_SIZE_RATIO", "2.5")))
 MAX_PREDICTED_OUTPUT_SECONDS = max(0.0, float(os.getenv("VISION_TRACK_PREDICTION_SECONDS", "0.75")))
 UNMATCHED_COST = 0.985
+# The detector occasionally flips between these visually similar heavy-vehicle
+# labels. Keep one motion track while temporal identity later refines the class.
+HEAVY_VEHICLE_CLASS_IDS = {5, 7}
+
+
+def _class_compatible(first: int, second: int) -> bool:
+    return first == second or (first in HEAVY_VEHICLE_CLASS_IDS and second in HEAVY_VEHICLE_CLASS_IDS)
 
 
 def _measurement(detection: dict) -> np.ndarray:
@@ -62,6 +69,31 @@ class _Track:
         return cls(track_id, int(detection["class_id"]), str(detection.get("class_name", "object")), state, covariance,
                    float(detection["confidence"]), 0.0, float(measurement[2]), float(measurement[3]))
 
+    def apply_camera_motion(self, transform: np.ndarray) -> None:
+        """Move the Kalman state into the current camera coordinate system."""
+        matrix = np.asarray(transform, dtype=np.float64)
+        if matrix.shape != (2, 3) or not np.all(np.isfinite(matrix)):
+            return
+        linear = matrix[:, :2]
+        scale_x = max(0.1, float(np.linalg.norm(linear[:, 0])))
+        scale_y = max(0.1, float(np.linalg.norm(linear[:, 1])))
+        self.state[:2] = linear @ self.state[:2] + matrix[:, 2]
+        self.state[2] = max(1.0, self.state[2] * scale_x)
+        self.state[3] = max(1.0, self.state[3] * scale_y)
+        self.state[4:6] = linear @ self.state[4:6]
+        self.state[6] *= scale_x
+        self.state[7] *= scale_y
+        jacobian = np.eye(8, dtype=np.float64)
+        jacobian[0:2, 0:2] = linear
+        jacobian[2, 2] = scale_x
+        jacobian[3, 3] = scale_y
+        jacobian[4:6, 4:6] = linear
+        jacobian[6, 6] = scale_x
+        jacobian[7, 7] = scale_y
+        self.covariance = jacobian @ self.covariance @ jacobian.T
+        self.last_observed_width *= scale_x
+        self.last_observed_height *= scale_y
+
     def predict(self, delta_seconds: float) -> None:
         dt = max(0.01, min(float(delta_seconds), 10.0))
         transition = np.eye(8, dtype=np.float64)
@@ -90,6 +122,7 @@ class _Track:
         measured = _measurement(detection)
         self.state[2:4] = np.maximum(self.state[2:4], 1.0)
         self.last_observed_width, self.last_observed_height = float(measured[2]), float(measured[3])
+        self.class_id = int(detection.get("class_id", self.class_id))
         self.class_name = str(detection.get("class_name", self.class_name))
         self.confidence = float(detection["confidence"])
         self.missed_seconds = 0.0
@@ -122,7 +155,7 @@ class ByteTrack:
         self._tracks: dict[int, _Track] = {}
 
     def _pair_cost(self, track: _Track, detection: dict, delta_seconds: float) -> float | None:
-        if track.class_id != int(detection["class_id"]):
+        if not _class_compatible(track.class_id, int(detection["class_id"])):
             return None
         predicted = track.predicted_box()
         measured = _measurement(detection)
@@ -171,10 +204,17 @@ class ByteTrack:
         return [(track_ids[row], indices[column]) for row, column in zip(rows.tolist(), columns.tolist())
                 if column < len(indices) and costs[row, column] < UNMATCHED_COST]
 
-    def update(self, detections: list[dict], delta_seconds: float = 0.25) -> list[dict]:
+    def update(
+        self,
+        detections: list[dict],
+        delta_seconds: float = 0.25,
+        camera_motion: np.ndarray | None = None,
+    ) -> list[dict]:
         output = [dict(item) for item in detections]
         delta = max(0.01, float(delta_seconds))
         for track in self._tracks.values():
+            if camera_motion is not None:
+                track.apply_camera_motion(camera_motion)
             track.predict(delta)
 
         high = [i for i, item in enumerate(detections) if float(item["confidence"]) >= self.high_threshold]

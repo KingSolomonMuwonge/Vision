@@ -66,6 +66,50 @@ class ObjectIdentityTests(unittest.TestCase):
         self.assertEqual(len(car["path"]), 2)
         self.assertLess(car["path"][0]["x"], car["path"][1]["x"])
         self.assertEqual(car["identification_scope"], "This video only")
+        self.assertEqual(car["object_id"], "OBJ-0001")
+        self.assertEqual(car["tracklet_count"], 1)
+
+    def test_profiles_use_canonical_object_metadata_for_merged_tracklets(self) -> None:
+        appearance = {
+            "dominant_color": "red",
+            "color_consistency": 0.9,
+            "aspect_ratio": 1.8,
+            "shape_description": "balanced vehicle silhouette",
+            "relative_size_percent": 3.0,
+            "quality_score": 24.0,
+        }
+        tracks = {
+            7: [
+                {"frame_number": 0, "class_id": 2, "class_name": "car",
+                 "class_tracking_id": 1, "confidence": 0.9,
+                 "x1": 10, "y1": 10, "x2": 60, "y2": 40, "appearance": appearance},
+                {"frame_number": 10, "class_id": 2, "class_name": "car",
+                 "class_tracking_id": 1, "confidence": 0.9,
+                 "x1": 20, "y1": 10, "x2": 70, "y2": 40, "appearance": appearance},
+            ],
+        }
+        metadata = {
+            7: {
+                "object_id": "OBJ-0007",
+                "tracklet_count": 3,
+                "tracklet_ids": [7, 11, 18],
+                "identity_confidence": 0.91,
+                "identity_method": "vehicle ReID embedding + colour + motion",
+            },
+        }
+
+        profiles = build_object_identity_profiles(
+            tracks,
+            fps=10,
+            frame_width=200,
+            frame_height=100,
+            object_metadata=metadata,
+        )
+
+        self.assertEqual(profiles[0]["object_id"], "OBJ-0007")
+        self.assertEqual(profiles[0]["tracklet_count"], 3)
+        self.assertEqual(profiles[0]["tracklet_ids"], [7, 11, 18])
+        self.assertEqual(profiles[0]["identity_confidence"], 0.91)
 
 
 if __name__ == "__main__":

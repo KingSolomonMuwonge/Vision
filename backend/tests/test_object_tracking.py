@@ -2,6 +2,8 @@ from __future__ import annotations
 
 import unittest
 
+import numpy as np
+
 from app.services.object_tracking import ByteTrack
 
 
@@ -12,10 +14,12 @@ def detection(
     y2: float,
     class_id: int = 0,
     confidence: float = 0.9,
+    class_name: str | None = None,
 ) -> dict:
+    default_name = {0: "person", 2: "car", 5: "bus", 7: "truck"}.get(class_id, "object")
     return {
         "class_id": class_id,
-        "class_name": "person" if class_id == 0 else "car",
+        "class_name": class_name or default_name,
         "confidence": confidence,
         "x1": x1,
         "y1": y1,
@@ -90,6 +94,33 @@ class ByteTrackTests(unittest.TestCase):
         second = tracker.update([detection(10, 10, 110, 110)])
         self.assertNotEqual(first[0]["tracking_id"], second[0]["tracking_id"])
         self.assertEqual(tracker.tracked_entity_count, 2)
+
+    def test_moderate_perspective_scale_change_keeps_vehicle_track(self) -> None:
+        tracker = ByteTrack()
+        first = tracker.update([detection(30, 30, 80, 60, class_id=2)])
+        second = tracker.update([detection(20, 20, 110, 70, class_id=2)])
+        self.assertEqual(first[0]["tracking_id"], second[0]["tracking_id"])
+        self.assertEqual(tracker.tracked_entity_count, 1)
+
+    def test_background_camera_pan_is_removed_before_motion_matching(self) -> None:
+        tracker = ByteTrack()
+        first = tracker.update([detection(0, 0, 20, 20, class_id=2)])
+        camera_pan = np.asarray([[1.0, 0.0, 100.0], [0.0, 1.0, 0.0]], dtype=np.float32)
+        second = tracker.update(
+            [detection(100, 0, 120, 20, class_id=2)],
+            delta_seconds=0.25,
+            camera_motion=camera_pan,
+        )
+        self.assertEqual(first[0]["tracking_id"], second[0]["tracking_id"])
+        self.assertEqual(tracker.tracked_entity_count, 1)
+
+    def test_bus_truck_class_prediction_flip_keeps_one_motion_track(self) -> None:
+        tracker = ByteTrack()
+        bus = tracker.update([detection(40, 20, 140, 70, class_id=5, class_name="bus")])
+        truck = tracker.update([detection(42, 20, 142, 70, class_id=7, class_name="truck")])
+        self.assertEqual(bus[0]["tracking_id"], truck[0]["tracking_id"])
+        self.assertEqual(truck[0]["class_id"], 7)
+        self.assertEqual(tracker.tracked_entity_count, 1)
 
     def test_vehicle_reappearing_after_a_missed_sample_keeps_identity(self) -> None:
         tracker = ByteTrack(max_missed_seconds=3.0)

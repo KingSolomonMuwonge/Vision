@@ -165,6 +165,7 @@ def build_object_identity_profiles(
     fps: float,
     frame_width: int,
     frame_height: int,
+    object_metadata: dict[int, dict] | None = None,
 ) -> list[dict]:
     """Summarise only confirmed tracks, preserving class-local display numbers."""
     safe_fps = fps if math.isfinite(fps) and fps > 0 else 25.0
@@ -178,8 +179,9 @@ def build_object_identity_profiles(
             int(pair[0]),
         ),
     )
-    for tracking_id, raw_observations in ordered_tracks:
+    for sequence, (tracking_id, raw_observations) in enumerate(ordered_tracks, start=1):
         observations = sorted(raw_observations, key=lambda item: int(item["frame_number"]))
+        metadata = (object_metadata or {}).get(int(tracking_id), {})
         if not observations:
             continue
 
@@ -250,6 +252,11 @@ def build_object_identity_profiles(
         )
         profiles.append({
             "tracking_id": int(tracking_id),
+            "object_id": str(metadata.get("object_id", f"OBJ-{sequence:04d}")),
+            "tracklet_count": int(metadata.get("tracklet_count", 1)),
+            "tracklet_ids": [int(value) for value in metadata.get("tracklet_ids", [tracking_id])],
+            "identity_confidence": float(metadata.get("identity_confidence", 1.0)),
+            "identity_method": str(metadata.get("identity_method", "single confirmed tracking segment")),
             "class_id": int(first.get("class_id", -1)),
             "class_name": class_name,
             "class_tracking_id": class_tracking_id,
@@ -272,7 +279,9 @@ def build_object_identity_profiles(
             "limitations": [
                 "Color is estimated from visible pixels and can change with lighting, distance and occlusion.",
                 "Shape describes the detector bounding box, not the object's exact make or model.",
-                "The current detector does not read registration plates or recognise a real-world identity.",
+                "The current detector does not read registration plates or identify a real-world owner.",
+                "Appearance re-identification is video-local and can still be uncertain for tiny, blurred, or heavily occluded objects.",
+                "The identity match score is a heuristic similarity score, not a calibrated probability.",
             ],
         })
 

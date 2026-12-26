@@ -32,7 +32,9 @@ from app.services.object_identity import (
     extract_visual_attributes,
     save_track_thumbnail,
 )
-from app.services.track_reconciliation import reconcile_track_fragments
+from app.services.reid_features import ReIdFeatureExtractor
+from app.services.camera_motion import CameraMotionCompensator, estimate_camera_motion
+from app.services.object_reidentification import reconcile_object_tracklets
 
 logger = logging.getLogger(__name__)
 
@@ -157,6 +159,17 @@ def _run_job(job_id: str) -> None:
         model_name = "YOLOX-Nano (COCO)"
         tracker = ByteTrack()
         track_history: dict[int, list[dict]] = {}
+        camera_compensator = CameraMotionCompensator()
+        previous_frame = None
+        previous_detections: list[dict] = []
+        reid_extractor = ReIdFeatureExtractor()
+        last_reid_frame: dict[int, int] = {}
+        reid_sample_count: Counter[int] = Counter()
+        # Spread up to twelve appearance samples across the clip so a long
+        # track captures approach, pass-by and departure viewpoints.
+        reid_sample_interval_seconds = max(0.75, (duration_seconds or 0.0) / 12.0)
+        reid_sample_interval_frames = max(1, int(round(fps * reid_sample_interval_seconds)))
+        max_reid_samples_per_track = 12
 
         if frame_positions:
             frames_to_process = ((position, None) for position in frame_positions)
@@ -186,16 +199,53 @@ def _run_job(job_id: str) -> None:
 
             detections, model_name = detect_objects(frame, confidence_threshold=LOW_SCORE_THRESHOLD)
             detections = detections[:MAX_DETECTIONS_PER_FRAME]
-            detections = tracker.update(detections, delta_seconds=actual_sampling_interval)
+            camera_transform, camera_quality = estimate_camera_motion(
+                previous_frame,
+                frame,
+                previous_detections,
+                detections,
+            )
+            detections = tracker.update(
+                detections,
+                delta_seconds=actual_sampling_interval,
+                camera_motion=camera_transform if camera_quality > 0.0 else None,
+            )
+            camera_compensator.update(camera_transform, camera_quality)
             frame_height, frame_width = frame.shape[:2]
             for item in detections:
                 tracking_id = int(item["tracking_id"])
+                box = (item["x1"], item["y1"], item["x2"], item["y2"])
                 appearance = extract_visual_attributes(
                     frame,
-                    (item["x1"], item["y1"], item["x2"], item["y2"]),
+                    box,
                     str(item["class_name"]),
                     float(item["confidence"]),
                 )
+                identity_features = {
+                    "embedding": None,
+                    "embedding_model": None,
+                    "colour_histogram": [],
+                }
+                last_feature_frame = last_reid_frame.get(tracking_id)
+                should_extract_embedding = (
+                    float(item["confidence"]) >= max(0.20, LOW_SCORE_THRESHOLD + 0.10)
+                    and (
+                        last_feature_frame is None
+                        or frame_number - last_feature_frame >= reid_sample_interval_frames
+                    )
+                ) and reid_sample_count[tracking_id] < max_reid_samples_per_track
+                if should_extract_embedding:
+                    identity_features = reid_extractor.extract(
+                        frame,
+                        box,
+                        str(item["class_name"]),
+                    )
+                    last_reid_frame[tracking_id] = frame_number
+                    reid_sample_count[tracking_id] += 1
+
+                center_x = (float(item["x1"]) + float(item["x2"])) / 2.0
+                center_y = (float(item["y1"]) + float(item["y2"])) / 2.0
+                stable_x, stable_y = camera_compensator.stabilise_point(center_x, center_y)
                 track_history.setdefault(tracking_id, []).append({
                     "frame_number": frame_number,
                     "class_name": item["class_name"],
@@ -205,8 +255,19 @@ def _run_job(job_id: str) -> None:
                     "y1": float(item["y1"]),
                     "x2": float(item["x2"]),
                     "y2": float(item["y2"]),
+                    "camera_center_x": stable_x,
+                    "camera_center_y": stable_y,
                     "appearance": appearance,
+                    "reid_embedding": identity_features.get("embedding"),
+                    "embedding_model": identity_features.get("embedding_model"),
+                    "colour_histogram": identity_features.get("colour_histogram", []),
                 })
+
+            previous_frame = frame.copy()
+            previous_detections = [
+                {key: float(item[key]) for key in ("x1", "y1", "x2", "y2")}
+                for item in detections
+            ]
 
             # Kalman prediction overlays are intentionally disabled for this build.
             timestamp_seconds = frame_number / fps
@@ -273,38 +334,56 @@ def _run_job(job_id: str) -> None:
         annotated_video_warning: str | None = None
         annotated_video_note: str | None = None
 
-        # Consolidate only strongly supported tracker fragments before profiles,
-        # API timelines and annotated-video labels are generated. ByteTrack's
-        # matching policy and detector thresholds remain unchanged.
-        track_history, track_id_map, merged_track_fragments = reconcile_track_fragments(
+        # Only confirmed tracklets are eligible for cross-fragment identity
+        # matching. Appearance embeddings, camera-stabilised movement, temporal
+        # continuity and class-family consistency decide whether they share an
+        # Object ID. The underlying detector remains unchanged.
+        confirmed_tracklets = filter_renderable_tracks(
             track_history,
-            fps=fps,
+            confidence_threshold=ANNOTATION_CONFIDENCE_THRESHOLD,
+            minimum_observations=MIN_TRACK_OBSERVATIONS,
         )
-        remapped_track_rows = [
-            (canonical_id, job_id, original_id)
-            for original_id, canonical_id in track_id_map.items()
-            if original_id != canonical_id
-        ]
-        if remapped_track_rows:
-            with get_connection() as connection:
-                connection.executemany(
-                    "UPDATE object_detections SET tracking_id = ? WHERE job_id = ? AND tracking_id = ?",
-                    remapped_track_rows,
-                )
-
+        reconciled_tracks, track_id_map, identity_metadata, merged_track_fragments = (
+            reconcile_object_tracklets(confirmed_tracklets, fps=fps)
+        )
         renderable_tracks = filter_renderable_tracks(
-            track_history,
+            reconciled_tracks,
             confidence_threshold=ANNOTATION_CONFIDENCE_THRESHOLD,
             minimum_observations=MIN_TRACK_OBSERVATIONS,
         )
         annotated_tracks = len(renderable_tracks)
 
-        # Profile confirmed tracks only; detection and tracking policy is unchanged.
+        # Rewrite the persisted detection rows so the timeline, profiles and MP4
+        # all refer to the same canonical object and refined temporal class.
+        canonical_classes = {
+            canonical_id: (
+                int(observations[0].get("class_id", -1)),
+                str(observations[0].get("class_name", "object")),
+            )
+            for canonical_id, observations in renderable_tracks.items()
+        }
+        remapped_rows = []
+        for original_id, canonical_id in track_id_map.items():
+            if canonical_id not in canonical_classes:
+                continue
+            class_id, class_name = canonical_classes[canonical_id]
+            remapped_rows.append((canonical_id, class_id, class_name, job_id, original_id))
+        if remapped_rows:
+            with get_connection() as connection:
+                connection.executemany(
+                    """UPDATE object_detections
+                       SET tracking_id = ?, class_id = ?, class_name = ?
+                       WHERE job_id = ? AND tracking_id = ?""",
+                    remapped_rows,
+                )
+
+        # Profiles are per physical object, not per temporary ByteTrack ID.
         identity_profiles = build_object_identity_profiles(
             renderable_tracks,
             fps=fps,
             frame_width=frame_width,
             frame_height=frame_height,
+            object_metadata=identity_metadata,
         )
         identity_thumbnail_dir = DATA_DIR / "analysis" / job_id / "objects"
         for profile in identity_profiles:
@@ -396,7 +475,13 @@ def _run_job(job_id: str) -> None:
             "tracked_entities": annotated_tracks,
             "raw_tracker_ids": tracker.tracked_entity_count,
             "merged_track_fragments": merged_track_fragments,
-            "tracking_model": "ByteTrack-style Kalman + two-stage association with conservative fragment reconciliation",
+            "identity_engine": "OSNet vehicle/person ReID + camera-motion compensation + multi-cue tracklet association",
+            "camera_motion_compensation": {
+                "accepted_transforms": camera_compensator.accepted_transforms,
+                "last_inlier_ratio": round(camera_compensator.last_transform_quality, 3),
+            },
+            "reidentification_models": reid_extractor.status(),
+            "tracking_model": "ByteTrack-style Kalman + class-refined association with camera-motion compensation",
             "annotated_video_frames": rendered_frame_count if annotated_video_path else 0,
             "annotated_tracks": annotated_tracks if annotated_video_path else 0,
             "annotation_confidence_threshold": ANNOTATION_CONFIDENCE_THRESHOLD,
