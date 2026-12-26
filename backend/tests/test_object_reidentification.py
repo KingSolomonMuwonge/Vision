@@ -3,7 +3,7 @@ from __future__ import annotations
 
 import unittest
 
-from app.services.object_reidentification import reconcile_object_tracklets
+from app.services.object_reidentification import (\n    reconcile_object_tracklets,\n    verify_tracklets_against_profile_registry,\n)
 
 
 def descriptor(index: int) -> list[float]:
@@ -270,6 +270,33 @@ class ObjectReIdentificationTests(unittest.TestCase):
 
         self.assertEqual(merged, 0)
         self.assertEqual(set(objects), {5, 9})
+
+
+    def test_registry_compares_candidate_to_existing_profile_and_updates_it(self) -> None:
+        vehicle = descriptor(7)
+        tracklets = {
+            10: [observation(0, 20, embedding=vehicle), observation(1, 21, embedding=vehicle), observation(2, 22, embedding=vehicle)],
+            22: [observation(4, 23, embedding=vehicle), observation(5, 24, embedding=vehicle), observation(6, 25, embedding=vehicle)],
+        }
+        objects, mapping, metadata, merged, diagnostics = verify_tracklets_against_profile_registry(tracklets, 10)
+        self.assertEqual(merged, 1)
+        self.assertEqual(set(objects), {10})
+        self.assertEqual(mapping, {10: 10, 22: 10})
+        self.assertEqual(metadata[10]["identity_status"], "verified")
+        self.assertEqual(diagnostics["decisions"][1]["decision"], "matched")
+        self.assertEqual(diagnostics["decisions"][1]["comparisons"][0]["decision"], "match")
+
+    def test_registry_keeps_simultaneous_objects_as_separate_profiles(self) -> None:
+        vehicle = descriptor(3)
+        tracklets = {
+            1: [observation(0, 20, embedding=vehicle), observation(1, 21, embedding=vehicle), observation(2, 22, embedding=vehicle)],
+            2: [observation(0, 120, embedding=vehicle), observation(1, 121, embedding=vehicle), observation(2, 122, embedding=vehicle)],
+        }
+        objects, mapping, _, merged, diagnostics = verify_tracklets_against_profile_registry(tracklets, 10)
+        self.assertEqual(merged, 0)
+        self.assertEqual(set(objects), {1, 2})
+        self.assertEqual(mapping, {1: 1, 2: 2})
+        self.assertEqual(diagnostics["decisions"][1]["comparisons"][0]["decision"], "conflict")
 
 
 if __name__ == "__main__":

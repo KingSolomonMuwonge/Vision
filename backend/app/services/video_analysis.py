@@ -34,7 +34,7 @@ from app.services.object_identity import (
 )
 from app.services.reid_features import ReIdFeatureExtractor
 from app.services.camera_motion import CameraMotionCompensator, estimate_camera_motion
-from app.services.object_reidentification import reconcile_object_tracklets
+from app.services.object_reidentification import verify_tracklets_against_profile_registry
 
 logger = logging.getLogger(__name__)
 
@@ -343,9 +343,10 @@ def _run_job(job_id: str) -> None:
             confidence_threshold=ANNOTATION_CONFIDENCE_THRESHOLD,
             minimum_observations=MIN_TRACK_OBSERVATIONS,
         )
-        reconciled_tracks, track_id_map, identity_metadata, merged_track_fragments = (
-            reconcile_object_tracklets(confirmed_tracklets, fps=fps)
-        )
+        (
+            reconciled_tracks, track_id_map, identity_metadata,
+            merged_track_fragments, identity_registry_diagnostics,
+        ) = verify_tracklets_against_profile_registry(confirmed_tracklets, fps=fps)
         renderable_tracks = filter_renderable_tracks(
             reconciled_tracks,
             confidence_threshold=ANNOTATION_CONFIDENCE_THRESHOLD,
@@ -475,7 +476,8 @@ def _run_job(job_id: str) -> None:
             "tracked_entities": annotated_tracks,
             "raw_tracker_ids": tracker.tracked_entity_count,
             "merged_track_fragments": merged_track_fragments,
-            "identity_engine": "OSNet vehicle/person ReID + camera-motion compensation + multi-cue tracklet association",
+            "identity_engine": "sequential profile registry + OSNet vehicle/person ReID + camera-motion compensation + multi-cue verification",
+            "identity_registry": identity_registry_diagnostics,
             "camera_motion_compensation": {
                 "accepted_transforms": camera_compensator.accepted_transforms,
                 "last_inlier_ratio": round(camera_compensator.last_transform_quality, 3),

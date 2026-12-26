@@ -257,6 +257,7 @@ def build_object_identity_profiles(
             "tracklet_ids": [int(value) for value in metadata.get("tracklet_ids", [tracking_id])],
             "identity_confidence": float(metadata.get("identity_confidence", 1.0)),
             "identity_method": str(metadata.get("identity_method", "single confirmed tracking segment")),
+            "identity_status": str(metadata.get("identity_status", "verified")),
             "class_id": int(first.get("class_id", -1)),
             "class_name": class_name,
             "class_tracking_id": class_tracking_id,

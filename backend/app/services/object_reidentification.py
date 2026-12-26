@@ -461,3 +461,166 @@ def reconcile_object_tracklets(
 
 def camera_stabilised_center(item: dict) -> tuple[float, float]:
     return _centre(item, stabilised=True)
+
+
+
+def verify_tracklets_against_profile_registry(
+    tracklets: dict[int, list[dict]],
+    fps: float,
+) -> tuple[dict[int, list[dict]], dict[int, int], dict[int, dict], int, dict]:
+    """Sequential identity gate: compare each candidate with canonical profiles before creating one.
+
+    Strong matches update an existing profile. Borderline candidates remain visible
+    as provisional identities; they are never silently merged or promoted.
+    """
+    safe_fps = float(fps) if math.isfinite(float(fps)) and float(fps) > 0 else 25.0
+    tracks = {
+        int(track_id): sorted(items, key=lambda item: int(item["frame_number"]))
+        for track_id, items in tracklets.items() if items
+    }
+    ordered = sorted(tracks, key=lambda key: (int(tracks[key][0]["frame_number"]), key))
+    registry: list[dict] = []
+    mapping: dict[int, int] = {}
+    decisions: list[dict] = []
+    merged = 0
+
+    for track_id in ordered:
+        candidate = tracks[track_id]
+        comparisons = []
+        borderline = False
+        for profile in registry:
+            existing = profile["observations"]
+            conflict, _ = _same_frame_conflict(candidate, existing)
+            if conflict:
+                comparisons.append({
+                    "object_id": profile["object_id"], "score": 0.0,
+                    "decision": "conflict", "reason": "simultaneous distinct detections",
+                })
+                continue
+            match = _tracklet_match(existing, candidate, safe_fps)
+            if match is not None:
+                score, basis = match
+                comparisons.append({
+                    "object_id": profile["object_id"], "score": round(float(score), 3),
+                    "decision": "match" if score >= 0.75 else "uncertain",
+                    "reason": basis,
+                })
+                if score < 0.75:
+                    borderline = True
+            else:
+                family_a = class_family(str(existing[0].get("class_name", "object")))
+                family_b = class_family(str(candidate[0].get("class_name", "object")))
+                if family_a == family_b:
+                    appearance_score = _embedding_similarity(existing, candidate)
+                    histogram_score = _histogram_similarity(existing, candidate)
+                    threshold = VEHICLE_EMBEDDING_THRESHOLD if family_a == "road_vehicle" else PERSON_EMBEDDING_THRESHOLD
+                    if appearance_score is not None and appearance_score >= threshold - 0.08:
+                        borderline = True
+                        comparisons.append({
+                            "object_id": profile["object_id"],
+                            "score": round(float(appearance_score), 3),
+                            "decision": "uncertain",
+                            "reason": "appearance is close but motion or secondary evidence did not pass",
+                        })
+                    elif histogram_score is not None and histogram_score >= 0.88:
+                        borderline = True
+                        comparisons.append({
+                            "object_id": profile["object_id"],
+                            "score": round(float(histogram_score), 3),
+                            "decision": "uncertain",
+                            "reason": "colour similarity alone is insufficient to merge",
+                        })
+                    else:
+                        comparisons.append({
+                            "object_id": profile["object_id], "score": None,
+                            "decision": "no_match", "reason": "identity evidence below threshold",
+                        })
+                else:
+                    comparisons.append({
+                        "object_id": profile["object_id], "score": None,
+                        "decision": "no_match", "reason": "different object class family",
+                    })
+
+        strong = [
+            item for item in comparisons
+            if item["decision"] == "match" and item["score"] is not None
+        ]
+        strong.sort(key=lambda item: item["score"], reverse=True)
+        if strong:
+            chosen_id = next(
+                profile["tracking_id"] for profile in registry
+                if profile["object_id"] == strong[0]["object_id"]
+            )
+            profile = next(item for item in registry if item["tracking_id"] == chosen_id)
+            profile["observations"].extend(candidate)
+            profile["observations"].sort(key=lambda item: int(item["frame_number"]))
+            profile["tracklet_ids"].append(track_id)
+            profile["scores"].append(float(strong[0]["score"]))
+            profile["comparisons"].append({
+                "tracklet_id": track_id, "best_match": strong[0]["object_id"],
+                "score": strong[0]["score"], "decision": "matched",
+            })
+            mapping[track_id] = chosen_id
+            merged += 1
+            decisions.append({
+                "tracklet_id": track_id, "object_id": strong[0]["object_id"],
+                "decision": "matched", "score": strong[0]["score"],
+                "comparisons": comparisons,
+            })
+            continue
+
+        sequence = len(registry) + 1
+        object_id = f"OBJ-{sequence:04d}"
+        # A candidate close to an existing profile is deliberately quarantined
+        # from permanent identity claims until more evidence becomes available.
+        status = "provisional" if borderline else "verified"
+        profile = {
+            "tracking_id": track_id, "object_id": object_id,
+            "observations": list(candidate), "tracklet_ids": [track_id],
+            "scores": [], "status": status, "comparisons": [],
+        }
+        registry.append(profile)
+        mapping[track_id] = track_id
+        decisions.append({
+            "tracklet_id": track_id, "object_id": object_id,
+            "decision": status, "score": None, "comparisons": comparisons,
+            "reason": (
+                "near-match needs more evidence; no permanent identity merge made"
+                if borderline else
+                "no existing profile passed the identity gate"
+            ),
+        })
+
+    reconciled: dict[int, list[dict]] = {}
+    metadata: dict[int, dict] = {}
+    for profile in registry:
+        observations = profile["observations"]
+        class_id, class_name = _class_vote(observations)
+        for item in observations:
+            item["class_id"] = class_id
+            item["class_name"] = class_name
+        canonical_id = profile["tracking_id"]
+        reconciled[canonical_id] = observations
+        scores = profile["scores"]
+        metadata[canonical_id] = {
+            "object_id": profile["object_id"],
+            "tracklet_count": len(profile["tracklet_ids"]),
+            "tracklet_ids": sorted(profile["tracklet_ids"]),
+            "identity_confidence": round(float(median(scores)), 3) if scores else (
+                0.5 if profile["status"] == "provisional" else 1.0
+            ),
+            "identity_method": "profile registry: " + (
+                "multi-cue verified match" if scores else "new candidate; no prior profile matched"
+            ),
+            "identity_status": profile["status"],
+        }
+
+    diagnostics = {
+        "mode": "sequential_profile_registry",
+        "profiles_created": len(registry),
+        "tracklets_compared": len(ordered),
+        "matched_tracklets": merged,
+        "provisional_profiles": sum(1 for item in registry if item["status"] == "provisional"),
+        "decisions": decisions,
+    }
+    return reconciled, mapping, metadata, merged, diagnostics
