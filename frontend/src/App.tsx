@@ -9,7 +9,7 @@ type AnalysisJob = {
   processed_frames: number; total_frames: number; detection_count: number;
   duration_seconds?: number | null; model_name?: string | null; error?: string | null;
   preview_url?: string | null; annotated_video_url?: string | null; annotated_video_download_url?: string | null; detections_truncated?: boolean;
-  summary?: { frames_analyzed: number; total_detections: number; objects_by_class: Record<string, number>; tracked_entities?: number; tracking_model?: string; annotated_video_frames?: number; annotated_video_warning?: string | null; model: string; sampling_interval_seconds: number; warning?: string | null } | null;
+  summary?: { frames_analyzed: number; total_detections: number; objects_by_class: Record<string, number>; tracked_entities?: number; tracking_model?: string; annotated_video_frames?: number; annotated_video_warning?: string | null; annotated_video_frames?: number; annotated_video_warning?: string | null; model: string; sampling_interval_seconds: number; warning?: string | null } | null;
   detections: DetectionItem[]
 }
 const API_BASE = ''
