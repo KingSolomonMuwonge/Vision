@@ -4,13 +4,16 @@ import { Activity, AlertTriangle, ArrowUpRight, Bell, CheckCircle2, ChevronDown,
 type Phase = 'idle' | 'ready' | 'processing' | 'complete'
 
 type DetectionItem = { frame_number: number; timestamp_seconds: number; tracking_id?: number | null; class_tracking_id?: number | null; class_id: number; class_name: string; confidence: number; x1: number; y1: number; x2: number; y2: number }
+type IdentityPathPoint = { frame_number: number; timestamp_seconds: number; x: number; y: number; box_width: number; box_height: number }
+type ObjectIdentity = { tracking_id: number; class_id: number; class_name: string; class_tracking_id: number; first_seen_seconds: number; last_seen_seconds: number; first_seen_frame: number; last_seen_frame: number; observation_count: number; average_confidence: number; dominant_color: string; color_consistency: number; shape_description: string; aspect_ratio: number; relative_size_percent: number; relative_size_label: string; visual_summary: string; sample_frame_number: number; thumbnail_url?: string | null; path: IdentityPathPoint[]; identification_scope: string; limitations: string[] }
+const formatTimestamp = (seconds: number) => Math.floor(seconds / 60) + ':' + String(Math.floor(seconds % 60)).padStart(2, '0')
 type AnalysisJob = {
   id: string; video_id: string; status: string; message: string; progress: number;
   processed_frames: number; total_frames: number; detection_count: number;
   duration_seconds?: number | null; model_name?: string | null; error?: string | null;
   preview_url?: string | null; annotated_video_url?: string | null; annotated_video_download_url?: string | null; detections_truncated?: boolean;
   summary?: { frames_analyzed: number; total_detections: number; objects_by_class: Record<string, number>; tracked_entities?: number; tracking_model?: string; annotated_video_frames?: number; annotated_tracks?: number; annotation_confidence_threshold?: number; annotation_visible_confidence_threshold?: number; annotation_min_observations?: number; annotated_video_warning?: string | null; model: string; sampling_interval_seconds: number; warning?: string | null } | null;
-  detections: DetectionItem[]
+  detections: DetectionItem[]; object_profiles?: ObjectIdentity[]
 }
 const API_BASE = ''
 const formatSize = (bytes: number) => bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(0)} KB` : `${(bytes / (1024 * 1024)).toFixed(1)} MB`
@@ -26,6 +29,7 @@ export default function App() {
   const [activeJobId, setActiveJobId] = useState<string | null>(null)
   const [dragging, setDragging] = useState(false)
   const [previewOpen, setPreviewOpen] = useState(false)
+  const [selectedIdentityTrackingId, setSelectedIdentityTrackingId] = useState<number | null>(null)
   const inputRef = useRef<HTMLInputElement>(null)
   const videoRef = useRef<HTMLVideoElement>(null)
   const annotatedVideoRef = useRef<HTMLVideoElement>(null)
@@ -34,6 +38,8 @@ export default function App() {
   const pollAbortRef = useRef<AbortController | null>(null)
   const uploadAbortRef = useRef<AbortController | null>(null)
   const classCounts = Object.entries(analysis?.summary?.objects_by_class || {}).sort((a, b) => b[1] - a[1])
+  const identityProfiles = analysis?.object_profiles || []
+  const selectedIdentity = identityProfiles.find(item => item.tracking_id === selectedIdentityTrackingId) || identityProfiles[0]
 
   useEffect(() => {
     const savedJobId = window.localStorage.getItem('vision_active_job_id')
@@ -84,7 +90,7 @@ export default function App() {
     stopPolling()
     clearActiveJob()
     if (preview) URL.revokeObjectURL(preview)
-    setFile(picked); setPreview(URL.createObjectURL(picked)); setPhase('ready'); setProgress(0); setApiError(''); setApiMessage(''); setAnalysis(null)
+    setFile(picked); setPreview(URL.createObjectURL(picked)); setPhase('ready'); setProgress(0); setApiError(''); setApiMessage(''); setAnalysis(null); setSelectedIdentityTrackingId(null)
   }
   const pollAnalysis = async (jobId: string, runId: number) => {
     let consecutiveErrors = 0
@@ -255,7 +261,7 @@ export default function App() {
     }
   }
 
-  const reset = () => { stopPolling(); clearActiveJob(); if (preview) URL.revokeObjectURL(preview); setFile(null); setPreview(''); setPhase('idle'); setProgress(0); setApiMessage(''); setApiError(''); setAnalysis(null); if (inputRef.current) inputRef.current.value = '' }
+  const reset = () => { stopPolling(); clearActiveJob(); if (preview) URL.revokeObjectURL(preview); setFile(null); setPreview(''); setPhase('idle'); setProgress(0); setApiMessage(''); setApiError(''); setAnalysis(null); setSelectedIdentityTrackingId(null); if (inputRef.current) inputRef.current.value = '' }
 
   return <div className="app-shell">
     <aside className="sidebar">
@@ -295,6 +301,32 @@ export default function App() {
 
         <div className="results-heading"><div><div className="section-kicker">03 / INTELLIGENCE OUTPUT</div><h2>Analysis overview</h2></div><span className="sample-label">{analysis?.status === 'completed' ? 'DETECTION RESULTS' : analysis?.status === 'partial' ? 'PARTIAL RESULTS' : analysis?.status === 'failed' ? 'ANALYSIS FAILED' : analysis?.status === 'processing' ? 'DETECTION RUNNING' : analysis?.status === 'queued' ? 'QUEUED' : activeJobId ? 'JOB SAVED' : 'AWAITING VIDEO'}</span></div>
         <div className="metric-grid"><div className="metric-card"><div className="metric-icon"><Scan size={17}/></div><span>Object detections</span><strong>{analysis?.detection_count ?? '—'}</strong><small>{analysis?.processed_frames ? 'Across ' + analysis.processed_frames + ' sampled frames' : 'No analysis run yet'}</small></div><div className="metric-card"><div className="metric-icon"><Activity size={17}/></div><span>Tracked entities</span><strong>{analysis?.summary?.tracked_entities ?? '—'}</strong><small>{analysis?.summary?.tracked_entities != null ? 'Unique tracked IDs in this analysis' : 'No tracking results yet'}</small></div><div className="metric-card"><div className="metric-icon amber"><AlertTriangle size={17}/></div><span>Classes found</span><strong>{classCounts.length || '—'}</strong><small>{classCounts.slice(0, 3).map(([name]) => name).join(', ') || 'No detections yet'}</small></div><div className="metric-card"><div className="metric-icon"><Clock3 size={17}/></div><span>Video duration</span><strong>{file && videoRef.current?.duration && Number.isFinite(videoRef.current.duration) ? `${Math.floor(videoRef.current.duration/60)}:${String(Math.floor(videoRef.current.duration%60)).padStart(2,'0')}` : '—'}</strong><small>{file?'Duration loads with preview':'No video selected'}</small></div></div>
+
+        {(analysis?.status === 'completed' || analysis?.status === 'partial') && <section className="panel identity-panel">
+          <div className="panel-heading"><div><div className="section-kicker">04 / OBJECT IDENTITIES</div><h2>Identified objects</h2></div><span className="identity-count">{identityProfiles.length} CONFIRMED PROFILES</span></div>
+          {identityProfiles.length ? <>
+            <div className="identity-grid">{identityProfiles.map(profile => <button type="button" key={profile.tracking_id} className={selectedIdentity?.tracking_id === profile.tracking_id ? 'identity-card selected' : 'identity-card'} onClick={() => setSelectedIdentityTrackingId(profile.tracking_id)}>
+              {profile.thumbnail_url ? <img src={profile.thumbnail_url} alt={profile.class_name + ' ' + profile.class_tracking_id + ' best observed frame'}/> : <div className="identity-placeholder"><Fingerprint size={25}/><span>NO CLEAR CROP</span></div>}
+              <div className="identity-card-copy"><strong>{profile.class_name.toUpperCase()} #{profile.class_tracking_id}</strong><span>{profile.dominant_color === 'unclear' ? 'Color not clear' : profile.dominant_color + ' appearance'} · {profile.relative_size_label}</span><small>First seen {formatTimestamp(profile.first_seen_seconds)} · {profile.observation_count} observations</small></div>
+              <ArrowUpRight size={15} className="identity-open-icon"/>
+            </button>)}</div>
+            {selectedIdentity && <div className="identity-detail">
+              <div className="identity-detail-heading"><div><div className="section-kicker">SELECTED OBJECT PROFILE</div><h3>{selectedIdentity.class_name.toUpperCase()} #{selectedIdentity.class_tracking_id}</h3><p>{selectedIdentity.visual_summary}</p></div><span className="identity-scope">{selectedIdentity.identification_scope}</span></div>
+              <div className="identity-detail-grid">
+                <div className="identity-facts">
+                  <div className="identity-fact"><span>Dominant visible color</span><strong>{selectedIdentity.dominant_color}</strong><small>{Math.round(selectedIdentity.color_consistency * 100)}% color-sample consistency</small></div>
+                  <div className="identity-fact"><span>Bounding-box shape</span><strong>{selectedIdentity.shape_description}</strong><small>{selectedIdentity.aspect_ratio.toFixed(2)}:1 width-to-height ratio</small></div>
+                  <div className="identity-fact"><span>Relative size in frame</span><strong>{selectedIdentity.relative_size_percent.toFixed(2)}%</strong><small>{selectedIdentity.relative_size_label}; not a physical measurement</small></div>
+                  <div className="identity-fact"><span>Detection confidence</span><strong>{Math.round(selectedIdentity.average_confidence * 100)}%</strong><small>Average across confirmed observations</small></div>
+                  <div className="identity-fact"><span>First seen</span><strong>{formatTimestamp(selectedIdentity.first_seen_seconds)}</strong><small>Frame {selectedIdentity.first_seen_frame}</small></div>
+                  <div className="identity-fact"><span>Last seen</span><strong>{formatTimestamp(selectedIdentity.last_seen_seconds)}</strong><small>Frame {selectedIdentity.last_seen_frame}</small></div>
+                </div>
+                <div className="identity-route"><div className="section-kicker">MOVEMENT THROUGH CAMERA VIEW</div><svg viewBox="0 0 100 100" role="img" aria-label="Object centre-position trail within the video frame"><rect x="1" y="1" width="98" height="98" rx="5"/><polyline points={selectedIdentity.path.map(point => (point.x * 100) + ',' + (point.y * 100)).join(' ')}/>{selectedIdentity.path.length > 0 && <><circle cx={selectedIdentity.path[0].x * 100} cy={selectedIdentity.path[0].y * 100} r="2.7" className="route-start"/><circle cx={selectedIdentity.path[selectedIdentity.path.length - 1].x * 100} cy={selectedIdentity.path[selectedIdentity.path.length - 1].y * 100} r="2.7" className="route-end"/></>}</svg><div className="route-legend"><span>START</span><span>{selectedIdentity.path.length} sampled positions</span><span>LAST</span></div><p>Path shows the object's centre within this camera frame. It is not a real-world geographic location.</p></div>
+              </div>
+              <div className="identity-caveat"><strong>Identification limits</strong><span>{selectedIdentity.limitations.join(' ')}</span></div>
+            </div>}
+          </> : <div className="identity-empty"><Fingerprint size={22}/><strong>No confirmed object identities</strong><span>Vision creates profiles for tracks that pass the existing confirmation checks. One-frame detections are excluded to avoid creating unreliable identities.</span></div>}
+        </section>}
 
         <div className="bottom-grid"><section className="panel timeline-panel"><div className="panel-heading"><div><div className="section-kicker">04 / ACTIVITY</div><h2>Event timeline</h2></div><span className="muted-label">CONFIRMED TRACKS</span></div>{analysis?.detections?.length ? <div className="detection-list">{analysis.detections.slice(0, 14).map((item, index) => <div className="detection-row" key={item.frame_number + '-' + index}><div><strong>{item.class_name.toUpperCase()} #{item.class_tracking_id ?? item.tracking_id ?? '—'}</strong><small>Frame {item.frame_number} · {item.timestamp_seconds.toFixed(1)}s</small></div><span>{Math.round(item.confidence * 100)}%</span></div>)}{analysis.detections.length > 14 && <small className="detection-footnote">Showing the first 14 of {analysis.detections.length} confirmed track observations. {analysis.detection_count} raw observations are stored, including low-confidence matches used internally by tracking.</small>}</div> : <div className="empty-state"><div className="empty-icon"><Activity size={22}/></div><strong>{analysis?.status === 'completed' || analysis?.status === 'partial' ? 'No objects detected' : 'No detections yet'}</strong><span>{analysis?.status === 'completed' || analysis?.status === 'partial' ? 'No objects passed the current confidence threshold in the sampled frames.' : 'Detected objects and their timestamps will appear here after a video is analysed.'}</span></div>}</section><section className="panel report-panel"><div className="panel-heading"><div><div className="section-kicker">05 / REPORT</div><h2>Security assessment</h2></div><Shield size={18} className="report-shield"/></div><div className={`report-empty ${analysis?.annotated_video_url ? 'has-annotated-video' : ''}`}>{analysis?.annotated_video_url ? <div className="annotated-video-block"><video ref={annotatedVideoRef} className="annotated-video-player" src={analysis.annotated_video_url} controls playsInline preload="metadata"/><div className="annotated-video-toolbar"><span><Video size={13}/> COMPLETE CLIP · TRACKED OBJECTS</span><button type="button" onClick={() => { const player = annotatedVideoRef.current; if (player?.requestFullscreen) void player.requestFullscreen().catch(() => undefined) }}><Expand size={13}/> Full screen</button><a href={analysis.annotated_video_download_url || analysis.annotated_video_url} download><ArrowUpRight size={13}/> Download MP4</a></div></div> : analysis?.preview_url ? <button type="button" className="detection-preview-trigger" onClick={() => setPreviewOpen(true)} aria-label="View annotated detection frame full screen"><img className="detection-preview" src={analysis.preview_url} alt="Annotated object-detection frame"/><span><Expand size={13}/> View full screen</span></button> : <div className="report-orbit"><ShieldAlert size={25}/></div>}<strong>{analysis?.annotated_video_url ? 'Full annotated video' : analysis?.preview_url ? 'Annotated detection frame' : 'Annotated video not ready'}</strong><p>{analysis?.annotated_video_url ? 'The original clip is playable with confirmed tracked boxes interpolated between detected frames. ' + (analysis.summary?.annotated_tracks ?? 0) + ' stable tracks shown; a track is confirmed by one detection at ' + Math.round((analysis.summary?.annotation_confidence_threshold ?? 0.35) * 100) + '% or higher and at least ' + (analysis.summary?.annotation_min_observations ?? 2) + ' matched observations. Matched detections down to ' + Math.round((analysis.summary?.annotation_visible_confidence_threshold ?? 0.10) * 100) + '% are retained to reduce flicker. Only detector-backed matched boxes are shown; estimated boxes are disabled. Original audio is retained when present.' : analysis?.summary?.model ? analysis.summary.model + ' · ' + analysis.summary.frames_analyzed + ' sampled frames · every ' + analysis.summary.sampling_interval_seconds.toFixed(2) + 's · ByteTrack' : 'The complete annotated video will appear here after analysis.'}</p>{analysis?.summary?.annotated_video_warning && <p className="detection-footnote">Annotated video unavailable: {analysis.summary.annotated_video_warning}</p>}{analysis?.summary?.warning && <p className="detection-footnote">{analysis.summary.warning}</p>}{classCounts.slice(0, 6).map(([name, count]) => <span className="class-count" key={name}>{name}: {count}</span>)}<span>DETECTION ONLY · HUMAN REVIEW REQUIRED</span></div></section></div>
         <footer><span>VISION <b>·</b> BY BLACK SPACE</span><span>VIDEO INTELLIGENCE WORKSPACE <b>·</b> OBJECT DETECTION 0.3.0</span></footer>

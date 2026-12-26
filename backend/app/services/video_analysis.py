@@ -27,6 +27,11 @@ from app.services.annotated_video import (
 from app.services.database import DATA_DIR, get_connection
 from app.services.object_detection import detect_objects
 from app.services.object_tracking import ByteTrack, LOW_SCORE_THRESHOLD
+from app.services.object_identity import (
+    build_object_identity_profiles,
+    extract_visual_attributes,
+    save_track_thumbnail,
+)
 
 logger = logging.getLogger(__name__)
 
@@ -184,6 +189,12 @@ def _run_job(job_id: str) -> None:
             frame_height, frame_width = frame.shape[:2]
             for item in detections:
                 tracking_id = int(item["tracking_id"])
+                appearance = extract_visual_attributes(
+                    frame,
+                    (item["x1"], item["y1"], item["x2"], item["y2"]),
+                    str(item["class_name"]),
+                    float(item["confidence"]),
+                )
                 track_history.setdefault(tracking_id, []).append({
                     "frame_number": frame_number,
                     "class_name": item["class_name"],
@@ -193,6 +204,7 @@ def _run_job(job_id: str) -> None:
                     "y1": float(item["y1"]),
                     "x2": float(item["x2"]),
                     "y2": float(item["y2"]),
+                    "appearance": appearance,
                 })
 
             # Kalman prediction overlays are intentionally disabled for this build.
@@ -264,6 +276,23 @@ def _run_job(job_id: str) -> None:
             minimum_observations=MIN_TRACK_OBSERVATIONS,
         )
         annotated_tracks = len(renderable_tracks)
+
+        # Profile confirmed tracks only; detection and tracking policy is unchanged.
+        identity_profiles = build_object_identity_profiles(
+            renderable_tracks,
+            fps=fps,
+            frame_width=frame_width,
+            frame_height=frame_height,
+        )
+        identity_thumbnail_dir = DATA_DIR / "analysis" / job_id / "objects"
+        for profile in identity_profiles:
+            tracking_id = int(profile["tracking_id"])
+            thumbnail_path = identity_thumbnail_dir / f"{tracking_id}.jpg"
+            if save_track_thumbnail(capture, renderable_tracks[tracking_id], thumbnail_path):
+                profile["thumbnail_url"] = f"/api/v1/videos/jobs/{job_id}/objects/{tracking_id}/thumbnail"
+            else:
+                profile["thumbnail_url"] = None
+
         summary_counts = Counter(
             item["class_name"]
             for observations in renderable_tracks.values()
@@ -339,6 +368,7 @@ def _run_job(job_id: str) -> None:
                 annotated_video_path = None
 
         summary = {
+            "object_profiles": identity_profiles,
             "frames_analyzed": processed_frames,
             "total_detections": total_detections,
             "tracked_entities": annotated_tracks,

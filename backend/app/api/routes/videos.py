@@ -16,6 +16,7 @@ from app.schemas.video import (
     AnalysisJobRead,
     AnalysisSummary,
     ObjectDetectionRead,
+    ObjectIdentityRead,
     VideoRead,
     VideoUploadInit,
     VideoUploadSessionRead,
@@ -114,6 +115,8 @@ def _read_analysis_job(job_id: str) -> AnalysisJobRead:
         class_track_numbers[(class_id, int(track["tracking_id"]))] = next_class_number[class_id]
 
     summary_data = json.loads(row["summary_json"]) if row["summary_json"] else None
+    object_profiles_data = (summary_data or {}).get("object_profiles", [])
+    object_profiles = [ObjectIdentityRead(**profile) for profile in object_profiles_data]
     summary = AnalysisSummary(**summary_data) if summary_data else None
     preview_path = Path(row["preview_path"]) if row["preview_path"] else None
     preview_url = (
@@ -154,6 +157,7 @@ def _read_analysis_job(job_id: str) -> AnalysisJobRead:
         model_name=row["model_name"],
         summary=summary,
         detections=detections,
+        object_profiles=object_profiles,
         detections_truncated=len(detection_rows) >= MAX_RETURNED_DETECTIONS,
         preview_url=preview_url,
         annotated_video_url=annotated_video_url,
@@ -547,6 +551,28 @@ async def get_analysis_preview(job_id: str) -> FileResponse:
         filename=f"vision-{job_id}-preview.jpg",
     )
 
+
+@router.get("/jobs/{job_id}/objects/{tracking_id}/thumbnail")
+async def get_object_identity_thumbnail(job_id: str, tracking_id: int) -> FileResponse:
+    """Return the clearest detector-backed crop for one confirmed object track."""
+    with get_connection() as connection:
+        row = connection.execute(
+            "SELECT summary_json FROM analysis_jobs WHERE id = ?", (job_id,)
+        ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Analysis job not found")
+
+    summary_data = json.loads(row["summary_json"]) if row["summary_json"] else {}
+    profiles = summary_data.get("object_profiles", [])
+    if not any(int(profile.get("tracking_id", -1)) == tracking_id for profile in profiles):
+        raise HTTPException(status_code=404, detail="Object identity thumbnail not found")
+
+    thumbnail_path = DATA_DIR / "analysis" / job_id / "objects" / f"{tracking_id}.jpg"
+    allowed_root = (DATA_DIR / "analysis").resolve()
+    resolved_thumbnail = thumbnail_path.resolve()
+    if allowed_root not in resolved_thumbnail.parents or not resolved_thumbnail.is_file():
+        raise HTTPException(status_code=404, detail="Object identity thumbnail is unavailable")
+    return FileResponse(resolved_thumbnail, media_type="image/jpeg", filename=f"vision-{job_id}-object-{tracking_id}.jpg")
 
 
 def _get_annotated_video_path(job_id: str) -> Path:

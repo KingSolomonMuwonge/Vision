@@ -56,6 +56,40 @@ class AnalysisSummary(BaseModel):
     warning: str | None = None
 
 
+class ObjectPathPoint(BaseModel):
+    frame_number: int
+    timestamp_seconds: float
+    x: float
+    y: float
+    box_width: float
+    box_height: float
+
+
+class ObjectIdentityRead(BaseModel):
+    tracking_id: int
+    class_id: int
+    class_name: str
+    class_tracking_id: int
+    first_seen_seconds: float
+    last_seen_seconds: float
+    first_seen_frame: int
+    last_seen_frame: int
+    observation_count: int
+    average_confidence: float
+    dominant_color: str
+    color_consistency: float
+    shape_description: str
+    aspect_ratio: float
+    relative_size_percent: float
+    relative_size_label: str
+    visual_summary: str
+    sample_frame_number: int
+    thumbnail_url: str | None = None
+    path: list[ObjectPathPoint] = Field(default_factory=list)
+    identification_scope: str = "This video only"
+    limitations: list[str] = Field(default_factory=list)
+
+
 class AnalysisJobRead(BaseModel):
     id: str
     video_id: str
@@ -70,6 +104,7 @@ class AnalysisJobRead(BaseModel):
     model_name: str | None = None
     summary: AnalysisSummary | None = None
     detections: list[ObjectDetectionRead] = Field(default_factory=list)
+    object_profiles: list[ObjectIdentityRead] = Field(default_factory=list)
     detections_truncated: bool = False
     preview_url: str | None = None
     annotated_video_url: str | None = None
