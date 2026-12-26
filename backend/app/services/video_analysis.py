@@ -259,6 +259,11 @@ def _run_job(job_id: str) -> None:
             minimum_observations=MIN_TRACK_OBSERVATIONS,
         )
         annotated_tracks = len(renderable_tracks)
+        summary_counts = Counter(
+            item["class_name"]
+            for observations in renderable_tracks.values()
+            for item in observations
+        )
 
         # Build the single-frame preview from the same confirmed-track policy
         # as the full MP4, rather than exposing a one-off or weak detection.
