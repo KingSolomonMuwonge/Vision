@@ -16,7 +16,11 @@ import cv2
 
 BOX_FIELDS = ("x1", "y1", "x2", "y2")
 ANNOTATION_CONFIDENCE_THRESHOLD = min(
-    1.0, max(0.0, float(os.getenv("VISION_ANNOTATION_CONFIDENCE", "0.45")))
+    1.0, max(0.0, float(os.getenv("VISION_ANNOTATION_CONFIDENCE", "0.35")))
+)
+TRACK_VISIBLE_CONFIDENCE_THRESHOLD = min(
+    ANNOTATION_CONFIDENCE_THRESHOLD,
+    max(0.0, float(os.getenv("VISION_TRACK_VISIBLE_CONFIDENCE", "0.10"))),
 )
 MIN_TRACK_OBSERVATIONS = max(1, int(os.getenv("VISION_ANNOTATION_MIN_OBSERVATIONS", "2")))
 MAX_INTERPOLATION_GAP_SECONDS = max(
@@ -36,25 +40,38 @@ def filter_renderable_tracks(
     track_history: dict[int, list[dict]],
     confidence_threshold: float = ANNOTATION_CONFIDENCE_THRESHOLD,
     minimum_observations: int = MIN_TRACK_OBSERVATIONS,
+    minimum_visible_confidence: float = TRACK_VISIBLE_CONFIDENCE_THRESHOLD,
 ) -> dict[int, list[dict]]:
-    """Keep tracks with enough confident observations for a stable overlay.
+    """Keep established tracks and preserve their matched low-score observations.
 
-    This filter is applied only to rendering. All high/low-confidence matches
-    remain in the tracker and analysis records, so a weak observation can still
-    help ByteTrack maintain an existing identity.
+    A track must contain at least one detector-confirmed observation, plus the
+    configured number of matched observations overall. Once established, low
+    confidence observations matched by the tracker are retained so labels do
+    not flicker whenever detector confidence dips for a frame.
     """
-    threshold = min(1.0, max(0.0, float(confidence_threshold)))
+    confirmation_threshold = min(1.0, max(0.0, float(confidence_threshold)))
+    visible_threshold = min(
+        confirmation_threshold,
+        max(0.0, float(minimum_visible_confidence)),
+    )
     minimum = max(1, int(minimum_observations))
     renderable: dict[int, list[dict]] = {}
+
     for track_id, observations in track_history.items():
-        confident = [
+        ordered = sorted(observations, key=lambda item: int(item["frame_number"]))
+        visible = [
             dict(item)
-            for item in sorted(observations, key=lambda item: int(item["frame_number"]))
-            if float(item.get("confidence", 0.0)) >= threshold
+            for item in ordered
+            if float(item.get("confidence", 0.0)) >= visible_threshold
             and all(field in item for field in BOX_FIELDS)
         ]
-        if len(confident) >= minimum:
-            renderable[int(track_id)] = confident
+        has_confirming_detection = any(
+            float(item.get("confidence", 0.0)) >= confirmation_threshold
+            for item in ordered
+        )
+        if has_confirming_detection and len(visible) >= minimum:
+            renderable[int(track_id)] = visible
+
     return renderable
 
 
