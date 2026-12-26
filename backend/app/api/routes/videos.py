@@ -92,6 +92,26 @@ def _read_analysis_job(job_id: str) -> AnalysisJobRead:
                 MAX_RETURNED_DETECTIONS,
             ),
         ).fetchall()
+        confirmed_track_rows = connection.execute(
+            """SELECT tracking_id, class_id, MIN(frame_number) AS first_frame
+               FROM object_detections
+               WHERE job_id = ?
+               GROUP BY tracking_id, class_id
+               HAVING COUNT(*) >= ?
+                  AND MAX(CASE WHEN confidence >= ? THEN 1 ELSE 0 END) = 1
+               ORDER BY class_id ASC, first_frame ASC, tracking_id ASC""",
+            (job_id, MIN_TRACK_OBSERVATIONS, ANNOTATION_CONFIDENCE_THRESHOLD),
+        ).fetchall()
+
+    # Keep the persistent global IDs internal, but expose class-local numbers
+    # in API results so a car sequence starts at CAR #1 regardless of people,
+    # dogs, or other classes encountered earlier in the clip.
+    class_track_numbers: dict[tuple[int, int], int] = {}
+    next_class_number: dict[int, int] = {}
+    for track in confirmed_track_rows:
+        class_id = int(track["class_id"])
+        next_class_number[class_id] = next_class_number.get(class_id, 0) + 1
+        class_track_numbers[(class_id, int(track["tracking_id"]))] = next_class_number[class_id]
 
     summary_data = json.loads(row["summary_json"]) if row["summary_json"] else None
     summary = AnalysisSummary(**summary_data) if summary_data else None
@@ -112,7 +132,13 @@ def _read_analysis_job(job_id: str) -> AnalysisJobRead:
         if annotated_path and annotated_path.is_file()
         else None
     )
-    detections = [ObjectDetectionRead(**dict(item)) for item in detection_rows]
+    detections = []
+    for item in detection_rows:
+        detection = dict(item)
+        detection["class_tracking_id"] = class_track_numbers.get(
+            (int(item["class_id"]), int(item["tracking_id"]))
+        )
+        detections.append(ObjectDetectionRead(**detection))
 
     return AnalysisJobRead(
         id=row["id"],

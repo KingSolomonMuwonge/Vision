@@ -101,6 +101,23 @@ class AnnotatedVideoInterpolationTests(unittest.TestCase):
         self.assertEqual([item["frame_number"] for item in filtered[12]], [0, 10])
         self.assertTrue(all(not item.get("predicted") for item in filtered[12]))
 
+    def test_track_numbers_restart_at_one_for_each_class(self) -> None:
+        history = {
+            10: [observation(0, 0, 20) | {"class_id": 16, "class_name": "dog"},
+                 observation(10, 10, 30) | {"class_id": 16, "class_name": "dog"}],
+            11: [observation(1, 40, 60) | {"class_id": 16, "class_name": "dog"},
+                 observation(11, 50, 70) | {"class_id": 16, "class_name": "dog"}],
+            12: [observation(2, 80, 100) | {"class_id": 2, "class_name": "car"},
+                 observation(12, 90, 110) | {"class_id": 2, "class_name": "car"}],
+            13: [observation(3, 120, 140) | {"class_id": 0, "class_name": "person"},
+                 observation(13, 130, 150) | {"class_id": 0, "class_name": "person"}],
+            14: [observation(4, 160, 180) | {"class_id": 2, "class_name": "car"},
+                 observation(14, 170, 190) | {"class_id": 2, "class_name": "car"}],
+        }
+        filtered = filter_renderable_tracks(history, confidence_threshold=0.35, minimum_observations=2)
+        labels = {track_id: items[0]["class_tracking_id"] for track_id, items in filtered.items()}
+        self.assertEqual(labels, {10: 1, 11: 2, 12: 1, 13: 1, 14: 2})
+
     def test_long_gap_is_not_interpolated(self) -> None:
         history = {4: [observation(0, 0, 20), observation(100, 100, 120)]}
         self.assertEqual(interpolate_track_boxes(history, 50, max_gap_frames=30), [])

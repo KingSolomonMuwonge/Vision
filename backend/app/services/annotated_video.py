@@ -77,6 +77,28 @@ def filter_renderable_tracks(
         if has_confirming_detection and len(matched_observations) >= minimum:
             renderable[int(track_id)] = visible
 
+    # Assign visible IDs independently per object class. Internal tracking_id
+    # stays globally unique for persistence and association; class_tracking_id
+    # is the human-facing sequence shown on boxes and in the timeline.
+    next_number_by_class: dict[tuple[str, int | str], int] = {}
+    ordered_track_ids = sorted(
+        renderable,
+        key=lambda track_id: (
+            min(int(item["frame_number"]) for item in renderable[track_id]),
+            int(track_id),
+        ),
+    )
+    for track_id in ordered_track_ids:
+        first = renderable[track_id][0]
+        if first.get("class_id") is not None:
+            class_key = ("id", int(first["class_id"]))
+        else:
+            class_key = ("name", str(first.get("class_name", "object")).strip().casefold())
+        next_number = next_number_by_class.get(class_key, 0) + 1
+        next_number_by_class[class_key] = next_number
+        for item in renderable[track_id]:
+            item["class_tracking_id"] = next_number
+
     return renderable
 
 
@@ -137,6 +159,7 @@ def interpolate_track_boxes(
         ratio = (frame_number - start_frame) / max(1, gap)
         item = {
             "tracking_id": track_id,
+            "class_tracking_id": int(left.get("class_tracking_id", track_id)),
             "class_name": left["class_name"],
             "confidence": (
                 float(left["confidence"])
@@ -168,7 +191,8 @@ def _draw_track(frame, item: dict) -> None:
     font_thickness = max(1, thickness)
     cv2.rectangle(frame, (x1, y1), (x2, y2), color, thickness)
 
-    label = f'{item["class_name"].upper()} #{item["tracking_id"]} {float(item["confidence"]):.0%}'
+    display_id = int(item.get("class_tracking_id", item["tracking_id"]))
+    label = f'{item["class_name"].upper()} #{display_id} {float(item["confidence"]):.0%}'
     (text_width, text_height), baseline = cv2.getTextSize(
         label, cv2.FONT_HERSHEY_SIMPLEX, font_scale, font_thickness
     )

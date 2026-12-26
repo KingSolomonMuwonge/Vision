@@ -28,6 +28,7 @@ class ObjectDetectionRead(BaseModel):
     frame_number: int
     timestamp_seconds: float
     tracking_id: int | None = None
+    class_tracking_id: int | None = None
     class_id: int
     class_name: str
     confidence: float

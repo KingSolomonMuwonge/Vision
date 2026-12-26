@@ -64,7 +64,8 @@ def _draw_preview(frame, detections: list[dict], destination: Path) -> None:
     for item in detections:
         x1, y1 = int(item["x1"]), int(item["y1"])
         x2, y2 = int(item["x2"]), int(item["y2"])
-        label = f'{item["class_name"]} #{item.get("tracking_id", "—")} {item["confidence"]:.0%}'
+        display_id = item.get("class_tracking_id", item.get("tracking_id", "—"))
+        label = f'{item["class_name"].upper()} #{display_id} {item["confidence"]:.0%}'
         cv2.rectangle(preview, (x1, y1), (x2, y2), (117, 211, 173), 2)
         text_y = max(22, y1 - 8)
         cv2.putText(
@@ -186,6 +187,7 @@ def _run_job(job_id: str) -> None:
                 track_history.setdefault(tracking_id, []).append({
                     "frame_number": frame_number,
                     "class_name": item["class_name"],
+                    "class_id": int(item["class_id"]),
                     "confidence": float(item["confidence"]),
                     "x1": float(item["x1"]),
                     "y1": float(item["y1"]),
