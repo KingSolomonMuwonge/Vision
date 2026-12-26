@@ -38,11 +38,17 @@ References:
 - Restart recovery: queued and interrupted processing jobs are reset, partial detections are discarded, and jobs are requeued. Legacy placeholder jobs are marked failed with a clear message.
 - Queue capacity is enforced before job creation; overload returns HTTP 429 with Retry-After.
 - Video sampling defaults to one frame per second, capped at 120 sampled frames. The returned sampling interval reports the actual interval used.
-- Detection rows store class, confidence, frame timestamp and normalised bounding box.
+- Detection rows store class, confidence, frame timestamp, normalised bounding box and a per-analysis tracking ID.
+- A lightweight class-aware IoU tracker associates detections across sampled frames, retains IDs through up to two missed sampled frames, and assigns new IDs after a track expires.
+- Analysis responses include `tracking_id` per detection and `tracked_entities` in the summary; annotated preview labels include the track ID.
 - Results include progress, per-class counts, detections and an annotated-frame preview.
 - Truncated or corrupt videos produce a partial result rather than a misleading complete result.
 - SQLite lock/busy writes are retried before a job is marked failed.
 - The browser retries chunk uploads and status checks, cancels stale work when replacing a video, and stores job IDs in localStorage so status polling can be resumed after refresh.
+
+## Multi-object tracking
+
+Tracking currently runs on the same sampled frames as detection. It uses greedy, class-aware intersection-over-union (IoU) association and a short missed-frame allowance. IDs are unique within one analysis job, not across separate uploads. This is a lightweight first tracker suitable for the current single Railway CPU worker; it is not appearance-based re-identification and can lose identity when objects move a long distance between samples, overlap heavily, or leave the scene for longer than the configured missed-frame window. The current one-second default sampling interval therefore limits temporal precision. A later full annotated-video pipeline should run detection/tracking at a higher frame rate and use a stronger tracker (for example ByteTrack) after profiling CPU and storage needs.
 
 ## API
 
