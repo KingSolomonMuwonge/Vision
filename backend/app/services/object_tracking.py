@@ -13,6 +13,7 @@ MATCH_IOU_THRESHOLD = float(os.getenv("VISION_TRACK_MATCH_IOU", "0.03"))
 MAX_MISSED_SECONDS = max(0.5, float(os.getenv("VISION_TRACK_BUFFER_SECONDS", "3.0")))
 MAHALANOBIS_GATE = max(3.0, float(os.getenv("VISION_TRACK_MAHALANOBIS_GATE", "7.0")))
 MAX_SIZE_RATIO = max(1.2, float(os.getenv("VISION_TRACK_MAX_SIZE_RATIO", "2.5")))
+MAX_PREDICTED_OUTPUT_SECONDS = max(0.0, float(os.getenv("VISION_TRACK_PREDICTION_SECONDS", "0.75")))
 UNMATCHED_COST = 0.985
 
 
@@ -44,6 +45,7 @@ def _iou(a: dict, b: dict) -> float:
 class _Track:
     track_id: int
     class_id: int
+    class_name: str
     state: np.ndarray
     covariance: np.ndarray
     confidence: float
@@ -57,7 +59,7 @@ class _Track:
         state = np.zeros(8, dtype=np.float64)
         state[:4] = measurement
         covariance = np.diag([36.0, 36.0, 49.0, 49.0, 625.0, 625.0, 144.0, 144.0])
-        return cls(track_id, int(detection["class_id"]), state, covariance,
+        return cls(track_id, int(detection["class_id"]), str(detection.get("class_name", "object")), state, covariance,
                    float(detection["confidence"]), 0.0, float(measurement[2]), float(measurement[3]))
 
     def predict(self, delta_seconds: float) -> None:
@@ -88,6 +90,7 @@ class _Track:
         measured = _measurement(detection)
         self.state[2:4] = np.maximum(self.state[2:4], 1.0)
         self.last_observed_width, self.last_observed_height = float(measured[2]), float(measured[3])
+        self.class_name = str(detection.get("class_name", self.class_name))
         self.confidence = float(detection["confidence"])
         self.missed_seconds = 0.0
 
@@ -204,6 +207,26 @@ class ByteTrack:
     @property
     def tracked_entity_count(self) -> int:
         return self._next_id - 1
+
+    def predicted_observations(self) -> list[dict]:
+        """Return short-lived Kalman predictions to bridge brief detector dropouts."""
+        if MAX_PREDICTED_OUTPUT_SECONDS <= 0:
+            return []
+        predicted: list[dict] = []
+        for track in self._tracks.values():
+            elapsed = track.missed_seconds
+            if elapsed <= 0 or elapsed > MAX_PREDICTED_OUTPUT_SECONDS:
+                continue
+            decay = max(0.35, 1.0 - elapsed / max(MAX_PREDICTED_OUTPUT_SECONDS, 0.01))
+            predicted.append({
+                "tracking_id": track.track_id,
+                "class_id": track.class_id,
+                "class_name": track.class_name,
+                "confidence": max(0.10, track.confidence * decay),
+                **track.predicted_box(),
+                "predicted": True,
+            })
+        return predicted
 
     @property
     def active_track_count(self) -> int:
