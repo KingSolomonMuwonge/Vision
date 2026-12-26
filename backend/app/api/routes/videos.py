@@ -27,6 +27,7 @@ from app.services.analysis_queue import (
 )
 from app.services.annotated_video import (
     ANNOTATION_CONFIDENCE_THRESHOLD,
+    TRACK_VISIBLE_CONFIDENCE_THRESHOLD,
     MIN_TRACK_OBSERVATIONS,
 )
 from app.services.database import DATA_DIR, cleanup_stale_upload_sessions, count_active_analysis_jobs, get_connection
@@ -83,9 +84,9 @@ def _read_analysis_job(job_id: str) -> AnalysisJobRead:
                LIMIT ?""",
             (
                 job_id,
-                ANNOTATION_CONFIDENCE_THRESHOLD,
+                TRACK_VISIBLE_CONFIDENCE_THRESHOLD,
                 job_id,
-                ANNOTATION_CONFIDENCE_THRESHOLD,
+                TRACK_VISIBLE_CONFIDENCE_THRESHOLD,
                 MIN_TRACK_OBSERVATIONS,
                 MAX_RETURNED_DETECTIONS,
             ),
