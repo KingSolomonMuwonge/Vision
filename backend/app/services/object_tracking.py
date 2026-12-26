@@ -121,7 +121,7 @@ class ByteTrack:
         self._next_id = 1
         self._tracks: dict[int, _Track] = {}
 
-    def _pair_cost(self, track: _Track, detection: dict) -> float | None:
+    def _pair_cost(self, track: _Track, detection: dict, delta_seconds: float) -> float | None:
         if track.class_id != int(detection["class_id"]):
             return None
         predicted = track.predicted_box()
@@ -132,7 +132,7 @@ class ByteTrack:
             return None
 
         residual = measured[:2] - track.state[:2]
-        elapsed = max(0.01, track.missed_seconds + 0.25)
+        elapsed = max(0.01, track.missed_seconds + float(delta_seconds))
         predicted_diagonal = float(np.hypot(predicted_width, predicted_height))
         max_centre_displacement = max(
             2.5 * predicted_diagonal,
@@ -155,7 +155,7 @@ class ByteTrack:
             return None
         return float(0.55*(1.0-overlap) + 0.45*motion_cost)
 
-    def _associate(self, track_ids: list[int], detections: list[dict], indices: list[int]) -> list[tuple[int, int]]:
+    def _associate(self, track_ids: list[int], detections: list[dict], indices: list[int], delta_seconds: float) -> list[tuple[int, int]]:
         if not track_ids or not indices:
             return []
         # Explicit per-track dummy columns let the solver leave implausible
@@ -164,7 +164,7 @@ class ByteTrack:
         for row, track_id in enumerate(track_ids):
             costs[row, len(indices)+row] = UNMATCHED_COST
             for column, index in enumerate(indices):
-                pair_cost = self._pair_cost(self._tracks[track_id], detections[index])
+                pair_cost = self._pair_cost(self._tracks[track_id], detections[index], delta_seconds)
                 if pair_cost is not None and pair_cost < UNMATCHED_COST:
                     costs[row, column] = pair_cost
         rows, columns = linear_sum_assignment(costs)
@@ -181,7 +181,7 @@ class ByteTrack:
         low = [i for i, item in enumerate(detections)
                if self.low_threshold <= float(item["confidence"]) < self.high_threshold]
         existing_ids = sorted(self._tracks)
-        high_matches = self._associate(existing_ids, detections, high)
+        high_matches = self._associate(existing_ids, detections, high, delta)
         matched_tracks = {track_id for track_id, _ in high_matches}
         matched_detections = {index for _, index in high_matches}
 
@@ -190,7 +190,7 @@ class ByteTrack:
             output[index]["tracking_id"] = track_id
 
         remaining_ids = [track_id for track_id in existing_ids if track_id not in matched_tracks]
-        for track_id, index in self._associate(remaining_ids, detections, low):
+        for track_id, index in self._associate(remaining_ids, detections, low, delta):
             matched_tracks.add(track_id)
             matched_detections.add(index)
             self._tracks[track_id].update(detections[index])
