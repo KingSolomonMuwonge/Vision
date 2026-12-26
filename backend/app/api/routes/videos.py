@@ -63,7 +63,7 @@ def _read_analysis_job(job_id: str) -> AnalysisJobRead:
             raise HTTPException(status_code=404, detail="Analysis job not found")
 
         detection_rows = connection.execute(
-            """SELECT frame_number, timestamp_seconds, class_id, class_name,
+            """SELECT frame_number, timestamp_seconds, tracking_id, class_id, class_name,
                       confidence, x1, y1, x2, y2
                FROM object_detections
                WHERE job_id = ?
