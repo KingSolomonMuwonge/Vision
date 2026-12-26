@@ -231,6 +231,32 @@ def _decode_predictions(raw: np.ndarray) -> tuple[np.ndarray, np.ndarray, np.nda
     return boxes, confidences, class_ids
 
 
+def _class_aware_nms(
+    boxes: list[list[float]],
+    scores: list[float],
+    class_ids: list[int],
+    score_threshold: float,
+    nms_threshold: float,
+) -> list[int]:
+    """Apply NMS independently per class so overlapping classes don't suppress each other."""
+    keep_indices: list[int] = []
+    for class_id in sorted(set(class_ids)):
+        source_indices = [index for index, value in enumerate(class_ids) if value == class_id]
+        class_boxes = [boxes[index] for index in source_indices]
+        class_scores = [scores[index] for index in source_indices]
+        keep = cv2.dnn.NMSBoxes(
+            class_boxes,
+            class_scores,
+            float(score_threshold),
+            float(nms_threshold),
+        )
+        if keep is None or len(keep) == 0:
+            continue
+        local_indices = np.asarray(keep).reshape(-1).tolist()
+        keep_indices.extend(source_indices[index] for index in local_indices)
+    return sorted(set(keep_indices), key=lambda index: scores[index], reverse=True)
+
+
 def detect_objects(
     frame: np.ndarray,
     confidence_threshold: float | None = None,
@@ -271,14 +297,15 @@ def detect_objects(
     if not candidate_boxes:
         return [], MODEL_NAME
 
-    # The reference YOLOX ONNX demo uses class-agnostic NMS at IoU 0.45.
-    keep = cv2.dnn.NMSBoxes(
+    # Suppress duplicate boxes within a class without allowing a nearby
+    # person/bicycle/etc. to suppress a distinct car detection.
+    keep_indices = _class_aware_nms(
         candidate_boxes,
         candidate_scores,
+        candidate_classes,
         float(threshold),
         float(NMS_THRESHOLD),
     )
-    keep_indices = np.asarray(keep).reshape(-1).tolist() if len(keep) else []
 
     detections: list[dict] = []
     for index in keep_indices:
