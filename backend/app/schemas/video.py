@@ -42,6 +42,8 @@ class AnalysisSummary(BaseModel):
     total_detections: int = 0
     tracked_entities: int = 0
     tracking_model: str = "ByteTrack"
+    annotated_video_frames: int = 0
+    annotated_video_warning: str | None = None
     duration_seconds: float = 0.0
     objects_by_class: dict[str, int] = Field(default_factory=dict)
     model: str = "YOLOX-Nano (COCO)"
@@ -65,4 +67,5 @@ class AnalysisJobRead(BaseModel):
     detections: list[ObjectDetectionRead] = Field(default_factory=list)
     detections_truncated: bool = False
     preview_url: str | None = None
+    annotated_video_url: str | None = None
     error: str | None = None
