@@ -87,7 +87,6 @@ Optional environment variables:
 - VISION_TRACK_MAX_SIZE_RATIO (default 2.5; per-match box-size gate)
 - VISION_TRACK_PREDICTION_SECONDS (default 0.75; brief dropout estimate)
 - VISION_ANNOTATION_CONFIDENCE (default 0.35; minimum confidence for a track's confirming detections)
-- VISION_TRACK_VISIBLE_CONFIDENCE (default follows VISION_ANNOTATION_CONFIDENCE; minimum confidence for every rendered observation)
 - VISION_ANNOTATION_MIN_OBSERVATIONS (default 2; minimum matched observations per track)
 - VISION_ANNOTATION_MAX_GAP_SECONDS (default 1.25; maximum gap bridged by interpolated boxes)
 - VISION_MAX_DETECTIONS_PER_FRAME (default 50)
