@@ -3,7 +3,10 @@ from __future__ import annotations
 
 import unittest
 
-from app.services.object_reidentification import (\n    reconcile_object_tracklets,\n    verify_tracklets_against_profile_registry,\n)
+from app.services.object_reidentification import (
+    reconcile_object_tracklets,
+    verify_tracklets_against_profile_registry,
+)
 
 
 def descriptor(index: int) -> list[float]:
