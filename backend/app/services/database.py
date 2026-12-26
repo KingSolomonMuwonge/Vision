@@ -56,6 +56,7 @@ def init_db() -> None:
                 job_id TEXT NOT NULL REFERENCES analysis_jobs(id) ON DELETE CASCADE,
                 frame_number INTEGER NOT NULL,
                 timestamp_seconds REAL NOT NULL,
+                tracking_id INTEGER,
                 class_id INTEGER NOT NULL,
                 class_name TEXT NOT NULL,
                 confidence REAL NOT NULL,
@@ -92,6 +93,13 @@ def init_db() -> None:
             );
             """
         )
+
+        detection_columns = {
+            row["name"]
+            for row in connection.execute("PRAGMA table_info(object_detections)").fetchall()
+        }
+        if "tracking_id" not in detection_columns:
+            connection.execute("ALTER TABLE object_detections ADD COLUMN tracking_id INTEGER")
 
         existing_columns = {
             row["name"]
