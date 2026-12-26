@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Activity, AlertTriangle, ArrowUpRight, Bell, CheckCircle2, ChevronDown, Clock3, FileVideo, Fingerprint, LayoutDashboard, Menu, Play, Scan, Shield, ShieldAlert, UploadCloud, Video, X } from 'lucide-react'
+import { Activity, AlertTriangle, ArrowUpRight, Bell, CheckCircle2, ChevronDown, Clock3, Expand, FileVideo, Fingerprint, LayoutDashboard, Menu, Play, Scan, Shield, ShieldAlert, UploadCloud, Video, X } from 'lucide-react'
 
 type Phase = 'idle' | 'ready' | 'processing' | 'complete'
 
@@ -25,6 +25,7 @@ export default function App() {
   const [analysis, setAnalysis] = useState<AnalysisJob | null>(null)
   const [activeJobId, setActiveJobId] = useState<string | null>(null)
   const [dragging, setDragging] = useState(false)
+  const [previewOpen, setPreviewOpen] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
   const videoRef = useRef<HTMLVideoElement>(null)
   const activeJobIdRef = useRef<string | null>(null)
@@ -48,6 +49,20 @@ export default function App() {
       if (preview) URL.revokeObjectURL(preview)
     }
   }, [preview])
+
+  useEffect(() => {
+    if (!previewOpen) return
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setPreviewOpen(false)
+    }
+    const previousOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    window.addEventListener('keydown', handleKeyDown)
+    return () => {
+      document.body.style.overflow = previousOverflow
+      window.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [previewOpen])
 
   const clearActiveJob = () => {
     activeJobIdRef.current = null
@@ -280,9 +295,16 @@ export default function App() {
         <div className="results-heading"><div><div className="section-kicker">03 / INTELLIGENCE OUTPUT</div><h2>Analysis overview</h2></div><span className="sample-label">{analysis?.status === 'completed' ? 'DETECTION RESULTS' : analysis?.status === 'partial' ? 'PARTIAL RESULTS' : analysis?.status === 'failed' ? 'ANALYSIS FAILED' : analysis?.status === 'processing' ? 'DETECTION RUNNING' : analysis?.status === 'queued' ? 'QUEUED' : activeJobId ? 'JOB SAVED' : 'AWAITING VIDEO'}</span></div>
         <div className="metric-grid"><div className="metric-card"><div className="metric-icon"><Scan size={17}/></div><span>Object detections</span><strong>{analysis?.detection_count ?? '—'}</strong><small>{analysis?.processed_frames ? 'Across ' + analysis.processed_frames + ' sampled frames' : 'No analysis run yet'}</small></div><div className="metric-card"><div className="metric-icon"><Activity size={17}/></div><span>Tracked entities</span><strong>—</strong><small>Tracking is next stage</small></div><div className="metric-card"><div className="metric-icon amber"><AlertTriangle size={17}/></div><span>Classes found</span><strong>{classCounts.length || '—'}</strong><small>{classCounts.slice(0, 3).map(([name]) => name).join(', ') || 'No detections yet'}</small></div><div className="metric-card"><div className="metric-icon"><Clock3 size={17}/></div><span>Video duration</span><strong>{file && videoRef.current?.duration && Number.isFinite(videoRef.current.duration) ? `${Math.floor(videoRef.current.duration/60)}:${String(Math.floor(videoRef.current.duration%60)).padStart(2,'0')}` : '—'}</strong><small>{file?'Duration loads with preview':'No video selected'}</small></div></div>
 
-        <div className="bottom-grid"><section className="panel timeline-panel"><div className="panel-heading"><div><div className="section-kicker">04 / ACTIVITY</div><h2>Event timeline</h2></div><span className="muted-label">VIDEO EVENTS</span></div>{analysis?.detections?.length ? <div className="detection-list">{analysis.detections.slice(0, 14).map((item, index) => <div className="detection-row" key={item.frame_number + '-' + index}><div><strong>{item.class_name}</strong><small>Frame {item.frame_number} · {item.timestamp_seconds.toFixed(1)}s</small></div><span>{Math.round(item.confidence * 100)}%</span></div>)}{analysis.detections_truncated && <small className="detection-footnote">Showing the first {analysis.detections.length} detections. The API stores {analysis.detection_count} in total.</small>}</div> : <div className="empty-state"><div className="empty-icon"><Activity size={22}/></div><strong>{analysis?.status === 'completed' || analysis?.status === 'partial' ? 'No objects detected' : 'No detections yet'}</strong><span>{analysis?.status === 'completed' || analysis?.status === 'partial' ? 'No objects passed the current confidence threshold in the sampled frames.' : 'Detected objects and their timestamps will appear here after a video is analysed.'}</span></div>}</section><section className="panel report-panel"><div className="panel-heading"><div><div className="section-kicker">05 / REPORT</div><h2>Security assessment</h2></div><Shield size={18} className="report-shield"/></div><div className="report-empty">{analysis?.preview_url ? <img className="detection-preview" src={analysis.preview_url} alt="Annotated object-detection frame"/> : <div className="report-orbit"><ShieldAlert size={25}/></div>}<strong>{analysis?.preview_url ? 'Annotated detection frame' : 'No annotated frame yet'}</strong><p>{analysis?.summary?.model ? analysis.summary.model + ' · ' + analysis.summary.frames_analyzed + ' sampled frames · every ' + analysis.summary.sampling_interval_seconds + 's' : 'The first frame containing detections will appear here after analysis.'}</p>{analysis?.summary?.warning && <p className="detection-footnote">{analysis.summary.warning}</p>}{classCounts.slice(0, 6).map(([name, count]) => <span className="class-count" key={name}>{name}: {count}</span>)}<span>DETECTION ONLY · HUMAN REVIEW REQUIRED</span></div></section></div>
+        <div className="bottom-grid"><section className="panel timeline-panel"><div className="panel-heading"><div><div className="section-kicker">04 / ACTIVITY</div><h2>Event timeline</h2></div><span className="muted-label">VIDEO EVENTS</span></div>{analysis?.detections?.length ? <div className="detection-list">{analysis.detections.slice(0, 14).map((item, index) => <div className="detection-row" key={item.frame_number + '-' + index}><div><strong>{item.class_name}</strong><small>Frame {item.frame_number} · {item.timestamp_seconds.toFixed(1)}s</small></div><span>{Math.round(item.confidence * 100)}%</span></div>)}{analysis.detections_truncated && <small className="detection-footnote">Showing the first {analysis.detections.length} detections. The API stores {analysis.detection_count} in total.</small>}</div> : <div className="empty-state"><div className="empty-icon"><Activity size={22}/></div><strong>{analysis?.status === 'completed' || analysis?.status === 'partial' ? 'No objects detected' : 'No detections yet'}</strong><span>{analysis?.status === 'completed' || analysis?.status === 'partial' ? 'No objects passed the current confidence threshold in the sampled frames.' : 'Detected objects and their timestamps will appear here after a video is analysed.'}</span></div>}</section><section className="panel report-panel"><div className="panel-heading"><div><div className="section-kicker">05 / REPORT</div><h2>Security assessment</h2></div><Shield size={18} className="report-shield"/></div><div className="report-empty">{analysis?.preview_url ? <button type="button" className="detection-preview-trigger" onClick={() => setPreviewOpen(true)} aria-label="View annotated detection frame full screen"><img className="detection-preview" src={analysis.preview_url} alt="Annotated object-detection frame"/><span><Expand size={13}/> View full screen</span></button> : <div className="report-orbit"><ShieldAlert size={25}/></div>}<strong>{analysis?.preview_url ? 'Annotated detection frame' : 'No annotated frame yet'}</strong><p>{analysis?.summary?.model ? analysis.summary.model + ' · ' + analysis.summary.frames_analyzed + ' sampled frames · every ' + analysis.summary.sampling_interval_seconds + 's' : 'The first frame containing detections will appear here after analysis.'}</p>{analysis?.summary?.warning && <p className="detection-footnote">{analysis.summary.warning}</p>}{classCounts.slice(0, 6).map(([name, count]) => <span className="class-count" key={name}>{name}: {count}</span>)}<span>DETECTION ONLY · HUMAN REVIEW REQUIRED</span></div></section></div>
         <footer><span>VISION <b>·</b> BY BLACK SPACE</span><span>VIDEO INTELLIGENCE WORKSPACE <b>·</b> OBJECT DETECTION 0.3.0</span></footer>
       </div>
     </main>
+    {previewOpen && analysis?.preview_url && <div className="image-lightbox" role="dialog" aria-modal="true" aria-label="Annotated detection frame" onClick={() => setPreviewOpen(false)}>
+      <div className="image-lightbox-content" onClick={event => event.stopPropagation()}>
+        <button type="button" className="image-lightbox-close" onClick={() => setPreviewOpen(false)} aria-label="Close full-screen image"><X size={20}/></button>
+        <img src={analysis.preview_url} alt="Annotated object-detection frame enlarged"/>
+        <div className="image-lightbox-caption"><strong>Annotated detection frame</strong><span>Click outside the image or press Escape to close.</span></div>
+      </div>
+    </div>}
   </div>
 }
