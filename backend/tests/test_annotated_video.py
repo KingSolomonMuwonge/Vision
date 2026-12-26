@@ -71,6 +71,17 @@ class AnnotatedVideoInterpolationTests(unittest.TestCase):
         self.assertEqual(set(filtered), {8})
         self.assertEqual([item["confidence"] for item in filtered[8]], [0.72, 0.18, 0.22])
 
+
+    def test_prediction_alone_does_not_confirm_a_one_hit_track(self) -> None:
+        history = {
+            11: [
+                observation(0, 0, 20) | {"confidence": 0.85},
+                observation(5, 10, 30) | {"confidence": 0.65, "predicted": True},
+            ],
+        }
+        filtered = filter_renderable_tracks(history, confidence_threshold=0.35, minimum_observations=2)
+        self.assertEqual(filtered, {})
+
     def test_long_gap_is_not_interpolated(self) -> None:
         history = {4: [observation(0, 0, 20), observation(100, 100, 120)]}
         self.assertEqual(interpolate_track_boxes(history, 50, max_gap_frames=30), [])
