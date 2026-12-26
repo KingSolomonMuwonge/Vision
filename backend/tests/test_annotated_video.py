@@ -54,32 +54,32 @@ class AnnotatedVideoInterpolationTests(unittest.TestCase):
         self.assertEqual(len(filtered[3]), 2)
 
 
-    def test_confirmed_track_keeps_matched_low_confidence_observations(self) -> None:
+    def test_low_confidence_observations_are_hidden_after_track_confirmation(self) -> None:
         history = {
             8: [
                 observation(0, 0, 20) | {"confidence": 0.72},
                 observation(5, 10, 30) | {"confidence": 0.18},
-                observation(10, 20, 40) | {"confidence": 0.22},
+                observation(10, 20, 40) | {"confidence": 0.54},
             ],
         }
         filtered = filter_renderable_tracks(
             history,
             confidence_threshold=0.35,
             minimum_observations=2,
-            minimum_visible_confidence=0.10,
+            minimum_visible_confidence=0.35,
         )
         self.assertEqual(set(filtered), {8})
-        self.assertEqual([item["confidence"] for item in filtered[8]], [0.72, 0.18, 0.22])
+        self.assertEqual([item["confidence"] for item in filtered[8]], [0.72, 0.54])
 
 
 
-    def test_confirmed_track_keeps_all_later_matched_confidences(self) -> None:
+    def test_every_rendered_observation_must_meet_confidence_threshold(self) -> None:
         history = {
             21: [
                 observation(0, 0, 20) | {"confidence": 0.91},
                 observation(5, 5, 25) | {"confidence": 0.08},
                 observation(10, 10, 30) | {"confidence": 0.035},
-                observation(15, 15, 35) | {"confidence": 0.012},
+                observation(15, 15, 35) | {"confidence": 0.72},
             ],
         }
         filtered = filter_renderable_tracks(
@@ -88,10 +88,7 @@ class AnnotatedVideoInterpolationTests(unittest.TestCase):
             minimum_observations=2,
         )
         self.assertEqual(set(filtered), {21})
-        self.assertEqual(
-            [item["confidence"] for item in filtered[21]],
-            [0.91, 0.08, 0.035, 0.012],
-        )
+        self.assertEqual([item["confidence"] for item in filtered[21]], [0.91, 0.72])
 
     def test_prediction_alone_does_not_confirm_a_one_hit_track(self) -> None:
         history = {
