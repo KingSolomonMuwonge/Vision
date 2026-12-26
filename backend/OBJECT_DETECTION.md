@@ -39,7 +39,7 @@ References:
 - Queue capacity is enforced before job creation; overload returns HTTP 429 with Retry-After.
 - Video sampling defaults to four frames per second (0.25-second intervals), capped at 360 sampled frames. Long clips are sampled more sparsely as needed to respect the cap; the returned summary reports the actual interval used.
 - Detection rows store class, confidence, frame timestamp, normalised bounding box and a per-analysis tracking ID.
-- ByteTrack-style tracking uses a Kalman motion model, class-aware Hungarian assignment, and two-stage high-/low-confidence matching. Low-confidence detections can recover existing tracks but cannot start new IDs. Tracks are retained for up to three seconds without a match, subject to motion and size gating.
+- ByteTrack-style tracking uses a Kalman motion model, class-aware Hungarian assignment and motion/size gating. The production video-analysis path passes only detections that meet the detector confidence threshold (35% by default); weak candidates are not used to move existing tracks or create IDs. Tracks are retained internally for up to three seconds without a match, subject to motion and size gating.
 - Analysis responses include `tracking_id` per tracked observation, `tracked_entities` (unique IDs created), and `tracking_model` in the summary; annotated preview labels include the track ID.
 - Results include progress, per-class counts, detections, an annotated-frame preview, and a full-length annotated MP4.
 - The annotated MP4 is rendered at the source video's frame rate. Track boxes are linearly interpolated between sampled ByteTrack observations and drawn on every rendered frame; the detector itself still runs only at the configured sampling interval.
@@ -51,7 +51,7 @@ References:
 
 ## Multi-object tracking
 
-Tracking runs on the sampled detection frames. The tracker uses Kalman constant-velocity prediction, class gating, bounding-box size gating, Mahalanobis centre-distance gating, explicit unmatched assignments and two-stage high-/low-score Hungarian association. Detections are passed to tracking down to 1% confidence. Low-score detections can maintain an existing track but cannot create a new identity; new IDs are created only from detections at or above 35% confidence. Tracks remain eligible for matching for up to three seconds after a missed observation, subject to hard motion and size gates that prevent distant detections from taking over a lost ID. Kalman prediction overlays are currently disabled: the annotated video displays only detector-backed matched observations. The tracker's prediction helper remains available for a later controlled reintroduction, but it is not added to render history. IDs are unique within one analysis job, not across separate uploads. This is not appearance-based re-identification; severe occlusion, visually similar adjacent cars or movement outside the motion gate can still cause an ID switch. Sampling defaults to 0.25 seconds (four analysed frames per second), with a 360-frame cap; longer clips are sampled less frequently to stay within the cap. The renderer confirms a track after at least two matched observations, including at least one detection at or above 35% confidence. After confirmation, every detector-matched observation is retained for display regardless of its current confidence; confidence is used to establish trust once, not to repeatedly hide an established object. Very weak class-ambiguous matches below 15% may be associated using motion and size gates, but the track keeps its original trusted class label. The renderer interpolates between observations only when the gap is at most 1.25 seconds by default; these are estimated positions, not per-frame detector outputs. Large gaps are deliberately left unlabelled rather than drawing a stale box across the scene.
+Tracking runs on the sampled detection frames. The tracker uses Kalman constant-velocity prediction, class gating, bounding-box size gating, Mahalanobis centre-distance gating and Hungarian assignment. The production analysis passes only detections at or above the detector confidence threshold (35% by default); candidates below that floor are excluded before tracking, so weak/background detections cannot pull an established track or create a rendered box. New tracks must also accumulate at least two confidence-qualified observations before they are rendered. Near-identical overlapping vehicle boxes are suppressed so a single vehicle is not labelled twice. Tracks remain eligible for matching internally for up to three seconds after a missed observation, subject to motion and size gates, but no predicted box is drawn. Kalman prediction overlays remain disabled: the annotated video displays only detector-backed observations that pass the confidence floor. IDs are unique within one analysis job, not across separate uploads. This is not appearance-based re-identification; severe occlusion, visually similar adjacent cars or movement outside the motion gate can still cause an ID switch. Sampling defaults to 0.25 seconds (four analysed frames per second), with a 360-frame cap; longer clips are sampled less frequently to stay within the cap. The renderer interpolates between qualifying observations only when the gap is at most 1.25 seconds by default. Interpolated positions are between two real, confidence-qualified detections; they are not detector outputs. Large gaps are deliberately left unlabelled rather than drawing a stale box across the scene.
 
 ## API
 
@@ -79,14 +79,15 @@ Optional environment variables:
 - VISION_FRAME_INTERVAL_SECONDS (default 0.25)
 - VISION_MAX_ANALYSIS_FRAMES (default 360)
 - VISION_TRACK_HIGH_THRESHOLD (default 0.35)
-- VISION_TRACK_LOW_THRESHOLD (default 0.01)
-- VISION_TRACK_CLASS_OVERRIDE_THRESHOLD (default 0.15; weak class mismatch may associate to an established track while retaining its trusted class)
+- VISION_TRACK_LOW_THRESHOLD (default 0.10; normal video analysis currently filters detections at the detector threshold before tracking)
+
 - VISION_TRACK_MATCH_IOU (default 0.08)
 - VISION_TRACK_BUFFER_SECONDS (default 3.0)
 - VISION_TRACK_MAHALANOBIS_GATE (default 7.0; motion-distance gate)
 - VISION_TRACK_MAX_SIZE_RATIO (default 2.5; per-match box-size gate)
 - VISION_TRACK_PREDICTION_SECONDS (default 0.75; brief dropout estimate)
-- VISION_ANNOTATION_CONFIDENCE (default 0.35; at least one confirming detection per track)
+- VISION_ANNOTATION_CONFIDENCE (default 0.35; minimum confidence for a track's confirming detections)
+- VISION_TRACK_VISIBLE_CONFIDENCE (default follows VISION_ANNOTATION_CONFIDENCE; minimum confidence for every rendered observation)
 - VISION_ANNOTATION_MIN_OBSERVATIONS (default 2; minimum matched observations per track)
 - VISION_ANNOTATION_MAX_GAP_SECONDS (default 1.25; maximum gap bridged by interpolated boxes)
 - VISION_MAX_DETECTIONS_PER_FRAME (default 50)
