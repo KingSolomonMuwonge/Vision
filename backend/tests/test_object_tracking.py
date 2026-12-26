@@ -99,6 +99,15 @@ class ByteTrackTests(unittest.TestCase):
         self.assertEqual(first[0]["tracking_id"], recovered[0]["tracking_id"])
         self.assertEqual(tracker.tracked_entity_count, 1)
 
+
+    def test_distant_entering_car_does_not_take_over_lost_identity(self) -> None:
+        tracker = ByteTrack(max_missed_seconds=3.0)
+        first = tracker.update([detection(10, 10, 30, 30)], delta_seconds=0.25)
+        tracker.update([], delta_seconds=0.25)
+        tracker.update([], delta_seconds=0.25)
+        new_car = tracker.update([detection(210, 10, 230, 30)], delta_seconds=0.25)
+        self.assertNotEqual(first[0]["tracking_id"], new_car[0]["tracking_id"])
+
     def test_expired_track_gets_new_id(self) -> None:
         tracker = ByteTrack(max_missed_seconds=0.5)
         first = tracker.update([detection(10, 10, 50, 80)])
