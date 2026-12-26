@@ -113,6 +113,7 @@ def init_db() -> None:
             "duration_seconds": "REAL",
             "summary_json": "TEXT",
             "preview_path": "TEXT",
+            "annotated_video_path": "TEXT",
             "model_name": "TEXT",
             "message": "TEXT NOT NULL DEFAULT 'Queued for processing'",
             "error": "TEXT",
@@ -130,15 +131,17 @@ def recover_interrupted_jobs() -> list[str]:
     """Requeue unfinished jobs after a process restart and discard partial output."""
     now = datetime.now(UTC).isoformat()
     preview_paths: list[str] = []
+    annotated_video_paths: list[str] = []
 
     with get_connection() as connection:
         interrupted = connection.execute(
-            """SELECT id, preview_path FROM analysis_jobs
+            """SELECT id, preview_path, annotated_video_path FROM analysis_jobs
                WHERE status IN ('queued', 'processing')"""
         ).fetchall()
 
         job_ids = [row["id"] for row in interrupted]
         preview_paths = [row["preview_path"] for row in interrupted if row["preview_path"]]
+        annotated_video_paths = [row["annotated_video_path"] for row in interrupted if row["annotated_video_path"]]
 
         if job_ids:
             connection.executemany(
@@ -155,6 +158,7 @@ def recover_interrupted_jobs() -> list[str]:
                        duration_seconds = NULL,
                        summary_json = NULL,
                        preview_path = NULL,
+                       annotated_video_path = NULL,
                        model_name = NULL,
                        error = NULL,
                        started_at = NULL,
@@ -178,7 +182,7 @@ def recover_interrupted_jobs() -> list[str]:
             "SELECT id FROM analysis_jobs WHERE status = 'queued' ORDER BY created_at ASC"
         ).fetchall()
 
-    for raw_path in preview_paths:
+    for raw_path in preview_paths + annotated_video_paths:
         try:
             Path(raw_path).unlink(missing_ok=True)
         except OSError:
