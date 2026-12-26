@@ -302,5 +302,18 @@ class ObjectReIdentificationTests(unittest.TestCase):
         self.assertEqual(diagnostics["decisions"][1]["comparisons"][0]["decision"], "conflict")
 
 
+    def test_registry_quarantines_borderline_candidate_as_provisional(self) -> None:
+        near_match = [0.78, (1.0 - 0.78 ** 2) ** 0.5] + [0.0] * 30
+        tracklets = {
+            1: [observation(0, 20, embedding=descriptor(0)), observation(1, 21, embedding=descriptor(0)), observation(2, 22, embedding=descriptor(0))],
+            2: [observation(4, 23, embedding=near_match), observation(5, 24, embedding=near_match), observation(6, 25, embedding=near_match)],
+        }
+        objects, mapping, metadata, merged, diagnostics = verify_tracklets_against_profile_registry(tracklets, 10)
+        self.assertEqual(merged, 0)
+        self.assertEqual(set(objects), {1, 2})
+        self.assertEqual(mapping[2], 2)
+        self.assertEqual(metadata[2]["identity_status"], "provisional")
+        self.assertEqual(diagnostics["decisions"][1]["decision"], "provisional")
+
 if __name__ == "__main__":
     unittest.main()
