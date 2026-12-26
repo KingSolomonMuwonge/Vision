@@ -41,6 +41,7 @@ class AnalysisSummary(BaseModel):
     frames_analyzed: int = 0
     total_detections: int = 0
     tracked_entities: int = 0
+    tracking_model: str = "ByteTrack"
     duration_seconds: float = 0.0
     objects_by_class: dict[str, int] = Field(default_factory=dict)
     model: str = "YOLOX-Nano (COCO)"
