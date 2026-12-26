@@ -8,7 +8,8 @@ import numpy as np
 from scipy.optimize import linear_sum_assignment
 
 HIGH_SCORE_THRESHOLD = float(os.getenv("VISION_TRACK_HIGH_THRESHOLD", "0.35"))
-LOW_SCORE_THRESHOLD = float(os.getenv("VISION_TRACK_LOW_THRESHOLD", "0.10"))
+LOW_SCORE_THRESHOLD = float(os.getenv("VISION_TRACK_LOW_THRESHOLD", "0.01"))
+LOW_SCORE_CLASS_OVERRIDE_THRESHOLD = float(os.getenv("VISION_TRACK_CLASS_OVERRIDE_THRESHOLD", "0.15"))
 MATCH_IOU_THRESHOLD = float(os.getenv("VISION_TRACK_MATCH_IOU", "0.03"))
 MAX_MISSED_SECONDS = max(0.5, float(os.getenv("VISION_TRACK_BUFFER_SECONDS", "3.0")))
 MAHALANOBIS_GATE = max(3.0, float(os.getenv("VISION_TRACK_MAHALANOBIS_GATE", "7.0")))
@@ -90,7 +91,9 @@ class _Track:
         measured = _measurement(detection)
         self.state[2:4] = np.maximum(self.state[2:4], 1.0)
         self.last_observed_width, self.last_observed_height = float(measured[2]), float(measured[3])
-        self.class_name = str(detection.get("class_name", self.class_name))
+        # Keep the trusted class established by the first strong detection.
+        if int(detection.get("class_id", self.class_id)) == self.class_id:
+            self.class_name = str(detection.get("class_name", self.class_name))
         self.confidence = float(detection["confidence"])
         self.missed_seconds = 0.0
 
@@ -121,8 +124,18 @@ class ByteTrack:
         self._next_id = 1
         self._tracks: dict[int, _Track] = {}
 
-    def _pair_cost(self, track: _Track, detection: dict, delta_seconds: float) -> float | None:
-        if track.class_id != int(detection["class_id"]):
+    def _pair_cost(
+        self,
+        track: _Track,
+        detection: dict,
+        delta_seconds: float,
+        allow_weak_class_mismatch: bool = False,
+    ) -> float | None:
+        class_mismatch = track.class_id != int(detection["class_id"])
+        if class_mismatch and (
+            not allow_weak_class_mismatch
+            or float(detection["confidence"]) >= LOW_SCORE_CLASS_OVERRIDE_THRESHOLD
+        ):
             return None
         predicted = track.predicted_box()
         measured = _measurement(detection)
@@ -153,9 +166,17 @@ class ByteTrack:
         motion_cost = min(1.0, np.sqrt(max(0.0, distance_squared))/self.mahalanobis_gate)
         if overlap < self.iou_threshold and motion_cost > 0.85:
             return None
-        return float(0.55*(1.0-overlap) + 0.45*motion_cost)
+        class_penalty = 0.12 if class_mismatch else 0.0
+        return float(0.55*(1.0-overlap) + 0.45*motion_cost + class_penalty)
 
-    def _associate(self, track_ids: list[int], detections: list[dict], indices: list[int], delta_seconds: float) -> list[tuple[int, int]]:
+    def _associate(
+        self,
+        track_ids: list[int],
+        detections: list[dict],
+        indices: list[int],
+        delta_seconds: float,
+        allow_weak_class_mismatch: bool = False,
+    ) -> list[tuple[int, int]]:
         if not track_ids or not indices:
             return []
         # Explicit per-track dummy columns let the solver leave implausible
@@ -164,7 +185,10 @@ class ByteTrack:
         for row, track_id in enumerate(track_ids):
             costs[row, len(indices)+row] = UNMATCHED_COST
             for column, index in enumerate(indices):
-                pair_cost = self._pair_cost(self._tracks[track_id], detections[index], delta_seconds)
+                pair_cost = self._pair_cost(
+                    self._tracks[track_id], detections[index], delta_seconds,
+                    allow_weak_class_mismatch=allow_weak_class_mismatch,
+                )
                 if pair_cost is not None and pair_cost < UNMATCHED_COST:
                     costs[row, column] = pair_cost
         rows, columns = linear_sum_assignment(costs)
@@ -190,11 +214,16 @@ class ByteTrack:
             output[index]["tracking_id"] = track_id
 
         remaining_ids = [track_id for track_id in existing_ids if track_id not in matched_tracks]
-        for track_id, index in self._associate(remaining_ids, detections, low, delta):
+        for track_id, index in self._associate(
+            remaining_ids, detections, low, delta, allow_weak_class_mismatch=True
+        ):
             matched_tracks.add(track_id)
             matched_detections.add(index)
-            self._tracks[track_id].update(detections[index])
+            established_track = self._tracks[track_id]
+            established_track.update(detections[index])
             output[index]["tracking_id"] = track_id
+            output[index]["class_id"] = established_track.class_id
+            output[index]["class_name"] = established_track.class_name
 
         # Low-score detections can maintain but never initiate a track.
         for index in high:
