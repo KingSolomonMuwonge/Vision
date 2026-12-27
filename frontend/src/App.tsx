@@ -404,7 +404,7 @@ export default function App() {
                 </span>
               </button>
             })}</div>
-          </div>
+          </div>}
         </section>}
 
         {(analysis?.status === 'completed' || analysis?.status === 'partial') && <section className="panel identity-panel">
