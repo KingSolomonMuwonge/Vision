@@ -234,7 +234,8 @@ def _run_job(job_id: str) -> None:
                 }
                 vehicle_features = None
                 if (
-                    str(item["class_name"]).casefold() in {"car", "bus", "truck"}
+                    vehicle_recognizer.enabled
+                    and str(item["class_name"]).casefold() in {"car", "bus", "truck"}
                     and vehicle_dino_samples[tracking_id] < max_vehicle_dino_samples_per_track
                     and vehicle_dino_total < max_vehicle_dino_inferences
                     and float(item["confidence"]) >= max(0.25, LOW_SCORE_THRESHOLD + 0.12)

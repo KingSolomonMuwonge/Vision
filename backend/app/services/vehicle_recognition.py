@@ -87,6 +87,9 @@ class VehicleDINORecognizer:
 
     def __init__(self) -> None:
         self._lock = threading.Lock()
+        self._enabled = os.getenv("VISION_ENABLE_VEHICLE_DINO", "false").strip().casefold() in {
+            "1", "true", "yes", "on"
+        }
         self._session: ort.InferenceSession | None = None
         self._input_name: str | None = None
         self._outputs: dict[str, int] = {}
@@ -100,7 +103,14 @@ class VehicleDINORecognizer:
         self._load_attempted = False
         self._download_verified = False
 
+    @property
+    def enabled(self) -> bool:
+        """Whether the high-memory VehicleDINO specialist has been opted in."""
+        return self._enabled
+
     def _load(self) -> bool:
+        if not self._enabled:
+            return False
         if self._session is not None:
             return True
         self._load_attempted = True
@@ -182,7 +192,7 @@ class VehicleDINORecognizer:
             "model": None, "model_confidence": 0.0,
             "reid_embedding": None, "model_name": "VehicleDINO INT8",
         }
-        if not self._load():
+        if not self._enabled or not self._load():
             return empty
         height, width = frame.shape[:2]
         x1, y1, x2, y2 = (int(round(v)) for v in box)
@@ -242,7 +252,18 @@ class VehicleDINORecognizer:
     def status(self) -> dict:
         return {
             "name": "VehicleDINO INT8",
-            "status": "loaded" if self._session is not None else ("unavailable" if self._error else "not_loaded"),
+            "enabled": self._enabled,
+            "status": (
+                "loaded" if self._session is not None else
+                "disabled" if not self._enabled else
+                "unavailable" if self._error else
+                "not_loaded"
+            ),
+            "disabled_reason": (
+                None if self._enabled else
+                "Opt-in model disabled by default to keep the 1 GB Railway worker within its memory budget. "
+                "Enable only after allocating adequate RAM and validating peak inference memory."
+            ),
             "load_attempted": self._load_attempted,
             "download_checksum_verified": self._download_verified,
             "model_loaded": self._session is not None,
