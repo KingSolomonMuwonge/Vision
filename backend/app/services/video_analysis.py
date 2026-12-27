@@ -32,7 +32,11 @@ from app.services.object_identity import (
     extract_visual_attributes,
     save_track_thumbnail,
 )
-from app.services.reid_features import ReIdFeatureExtractor
+from app.services.reid_features import (
+    REID_MAX_SAMPLES_PER_TRACK,
+    ReIdFeatureExtractor,
+    reid_sample_interval_seconds,
+)
 from app.services.vehicle_recognition import VehicleDINORecognizer
 from app.services.camera_motion import CameraMotionCompensator, estimate_camera_motion
 from app.services.object_reidentification import verify_tracklets_against_profile_registry
@@ -171,11 +175,12 @@ def _run_job(job_id: str) -> None:
         max_vehicle_dino_inferences = max(1, int(os.getenv('VISION_VEHICLE_DINO_MAX_INFERENCES', '120')))
         last_reid_frame: dict[int, int] = {}
         reid_sample_count: Counter[int] = Counter()
-        # Spread up to twelve appearance samples across the clip so a long
-        # track captures approach, pass-by and departure viewpoints.
-        reid_sample_interval_seconds = max(0.75, (duration_seconds or 0.0) / 12.0)
-        reid_sample_interval_frames = max(1, int(round(fps * reid_sample_interval_seconds)))
-        max_reid_samples_per_track = 12
+        # Spread up to twenty-four appearance samples across the clip. The
+        # shorter interval gives brief fragments multiple embeddings while
+        # the per-track cap retains coverage across long clips.
+        reid_sampling_interval_seconds = reid_sample_interval_seconds(duration_seconds)
+        reid_sample_interval_frames = max(1, int(round(fps * reid_sampling_interval_seconds)))
+        max_reid_samples_per_track = REID_MAX_SAMPLES_PER_TRACK
 
         if frame_positions:
             frames_to_process = ((position, None) for position in frame_positions)
@@ -510,6 +515,13 @@ def _run_job(job_id: str) -> None:
                 "last_inlier_ratio": round(camera_compensator.last_transform_quality, 3),
             },
             "reidentification_models": reid_extractor.status(),
+            "reid_sampling": {
+                "interval_seconds": round(reid_sampling_interval_seconds, 3),
+                "interval_frames": reid_sample_interval_frames,
+                "max_samples_per_track": max_reid_samples_per_track,
+                "tracks_sampled": len(reid_sample_count),
+                "sampled_crops": sum(reid_sample_count.values()),
+            },
             "tracking_model": "ByteTrack-style Kalman + class-refined association with camera-motion compensation",
             "annotated_video_frames": rendered_frame_count if annotated_video_path else 0,
             "annotated_tracks": annotated_tracks if annotated_video_path else 0,

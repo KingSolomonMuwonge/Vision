@@ -20,6 +20,21 @@ logger = logging.getLogger(__name__)
 
 VEHICLE_CLASSES = {"car", "bus", "truck"}
 PERSON_CLASSES = {"person"}
+REID_SAMPLES_PER_CLIP = 24
+REID_MIN_SAMPLE_INTERVAL_SECONDS = 0.75
+REID_MAX_SAMPLES_PER_TRACK = 24
+
+
+def reid_sample_interval_seconds(duration_seconds: float | None) -> float:
+    """Sample enough viewpoints to capture brief tracklets and full-clip motion."""
+    try:
+        duration = float(duration_seconds or 0.0)
+    except (TypeError, ValueError):
+        duration = 0.0
+    if not math.isfinite(duration) or duration < 0:
+        duration = 0.0
+    return max(REID_MIN_SAMPLE_INTERVAL_SECONDS, duration / REID_SAMPLES_PER_CLIP)
+
 
 # Open Model Zoo model files. SHA-384 and byte sizes are pinned so a partial or
 # substituted download is never loaded as an identity model.
