@@ -6,10 +6,13 @@ import json
 import os
 import shutil
 from datetime import UTC, datetime
+
+import cv2
+import numpy as np
 from pathlib import Path
 from uuid import UUID, uuid4
 
-from fastapi import APIRouter, File, HTTPException, Request, Response, UploadFile, status
+from fastapi import APIRouter, File, Form, HTTPException, Request, Response, UploadFile, status
 from fastapi.responses import FileResponse
 
 from app.schemas.video import (
@@ -32,6 +35,7 @@ from app.services.annotated_video import (
     TRACK_VISIBLE_CONFIDENCE_THRESHOLD,
 )
 from app.services.database import DATA_DIR, cleanup_stale_upload_sessions, count_active_analysis_jobs, get_connection
+from app.services.reid_features import ReIdFeatureExtractor
 
 router = APIRouter(prefix="/videos", tags=["videos"])
 UPLOAD_DIR = Path(os.getenv("VISION_UPLOAD_DIR", "data/uploads"))
@@ -609,3 +613,222 @@ async def download_annotated_video(job_id: str) -> FileResponse:
         media_type="video/mp4",
         filename=f"vision-{job_id}-annotated.mp4",
     )
+
+
+MAX_OBJECT_REFERENCE_IMAGE_BYTES = 15 * 1024 * 1024
+OBJECT_SEARCH_MAX_ROWS = 12000
+OBJECT_SEARCH_MAX_SAMPLES = 600
+
+
+def _search_object_in_analysis(job_id: str, image_bytes: bytes, object_type: str) -> dict:
+    """Rank confirmed video-local object profiles against a reference image using OSNet."""
+    selected_type = object_type.strip().casefold()
+    if selected_type not in {"person", "vehicle"}:
+        raise HTTPException(status_code=422, detail="Choose either Person or Vehicle.")
+
+    with get_connection() as connection:
+        job = connection.execute(
+            """SELECT jobs.status, jobs.summary_json, videos.storage_path
+               FROM analysis_jobs AS jobs
+               JOIN videos ON videos.id = jobs.video_id
+               WHERE jobs.id = ?""",
+            (job_id,),
+        ).fetchone()
+        if job is None:
+            raise HTTPException(status_code=404, detail="Analysis job not found.")
+        if job["status"] not in {"completed", "partial"}:
+            raise HTTPException(status_code=409, detail="Run object detection on this video before searching for an object.")
+        summary = json.loads(job["summary_json"]) if job["summary_json"] else {}
+        profiles = summary.get("object_profiles", [])
+        profile_by_id = {
+            int(profile.get("tracking_id", -1)): profile
+            for profile in profiles
+            if isinstance(profile, dict) and profile.get("tracking_id") is not None
+        }
+        if not profile_by_id:
+            return {
+                "job_id": job_id,
+                "object_type": selected_type,
+                "model": "Open Model Zoo OSNet appearance re-identification",
+                "candidate_count": 0,
+                "results": [],
+                "human_review_required": True,
+                "message": "No confirmed object profiles are available in this video.",
+            }
+
+        class_names = ("person",) if selected_type == "person" else ("car", "bus", "truck")
+        placeholders = ",".join("?" for _ in class_names)
+        rows = connection.execute(
+            f"""SELECT frame_number, timestamp_seconds, tracking_id, class_name,
+                       confidence, x1, y1, x2, y2, frame_width, frame_height
+                FROM object_detections
+                WHERE job_id = ?
+                  AND tracking_id IS NOT NULL
+                  AND confidence >= 0.20
+                  AND class_name IN ({placeholders})
+                ORDER BY tracking_id ASC, frame_number ASC, confidence DESC
+                LIMIT ?""",
+            (job_id, *class_names, OBJECT_SEARCH_MAX_ROWS),
+        ).fetchall()
+        video_path = Path(job["storage_path"])
+
+    if not video_path.is_file():
+        raise HTTPException(status_code=404, detail="The source video is no longer available.")
+
+    image_array = np.frombuffer(image_bytes, dtype=np.uint8)
+    reference_frame = cv2.imdecode(image_array, cv2.IMREAD_COLOR)
+    if reference_frame is None or reference_frame.size == 0:
+        raise HTTPException(status_code=415, detail="The reference file is not a supported image. Use JPG, PNG or WEBP.")
+    image_height, image_width = reference_frame.shape[:2]
+    if min(image_height, image_width) < 20:
+        raise HTTPException(status_code=422, detail="The reference image is too small. Upload a clearer image or crop.")
+    if max(image_height, image_width) > 8192:
+        raise HTTPException(status_code=413, detail="The reference image dimensions are too large.")
+
+    reference_class = "person" if selected_type == "person" else "car"
+    extractor = ReIdFeatureExtractor()
+    reference_features = extractor.extract(
+        reference_frame,
+        (0, 0, image_width, image_height),
+        reference_class,
+    )
+    reference_embedding = reference_features.get("embedding")
+    if not reference_embedding:
+        raise HTTPException(
+            status_code=422,
+            detail="Vision could not create a reliable appearance embedding from that image. Try a clear, tightly cropped image of the person or vehicle.",
+        )
+    reference_vector = np.asarray(reference_embedding, dtype=np.float32)
+
+    # Keep a small, evenly spaced set of detector-backed crops per profile. This
+    # bounds CPU work while still checking multiple appearances across the clip.
+    grouped_rows: dict[int, list] = {}
+    seen_frames: dict[int, set[int]] = {}
+    for row in rows:
+        tracking_id = int(row["tracking_id"])
+        if tracking_id not in profile_by_id:
+            continue
+        frame_number = int(row["frame_number"])
+        if frame_number in seen_frames.setdefault(tracking_id, set()):
+            continue
+        seen_frames[tracking_id].add(frame_number)
+        grouped_rows.setdefault(tracking_id, []).append(row)
+
+    track_ids = sorted(grouped_rows)
+    if not track_ids:
+        return {
+            "job_id": job_id,
+            "object_type": selected_type,
+            "model": "Open Model Zoo OSNet appearance re-identification",
+            "candidate_count": 0,
+            "results": [],
+            "human_review_required": True,
+            "message": "No confirmed profiles of that object type were found in this video.",
+        }
+
+    samples_per_track = max(1, min(8, OBJECT_SEARCH_MAX_SAMPLES // len(track_ids)))
+    samples = []
+    for tracking_id in track_ids:
+        track_rows = grouped_rows[tracking_id]
+        if len(track_rows) <= samples_per_track:
+            selected_rows = track_rows
+        else:
+            indices = np.linspace(0, len(track_rows) - 1, samples_per_track, dtype=int)
+            selected_rows = [track_rows[int(index)] for index in sorted(set(indices.tolist()))]
+        samples.extend(selected_rows)
+    samples.sort(key=lambda item: (int(item["frame_number"]), int(item["tracking_id"])))
+
+    capture = cv2.VideoCapture(str(video_path))
+    if not capture.isOpened():
+        capture.release()
+        raise HTTPException(status_code=422, detail="Vision could not reopen the uploaded video for appearance search.")
+
+    candidate_scores: dict[int, dict] = {}
+    current_frame_number = -1
+    current_frame = None
+    try:
+        for detection in samples:
+            frame_number = int(detection["frame_number"])
+            if frame_number != current_frame_number:
+                capture.set(cv2.CAP_PROP_POS_FRAMES, frame_number)
+                ok, current_frame = capture.read()
+                current_frame_number = frame_number
+                if not ok or current_frame is None:
+                    continue
+
+            frame_height, frame_width = current_frame.shape[:2]
+            box = (
+                max(0, min(frame_width, int(round(float(detection["x1"]) * frame_width)))),
+                max(0, min(frame_height, int(round(float(detection["y1"]) * frame_height)))),
+                max(0, min(frame_width, int(round(float(detection["x2"]) * frame_width)))),
+                max(0, min(frame_height, int(round(float(detection["y2"]) * frame_height)))),
+            )
+            if box[2] <= box[0] or box[3] <= box[1]:
+                continue
+            features = extractor.extract(current_frame, box, str(detection["class_name"]))
+            embedding = features.get("embedding")
+            if not embedding:
+                continue
+            score = float(np.dot(reference_vector, np.asarray(embedding, dtype=np.float32)))
+            if not np.isfinite(score):
+                continue
+
+            tracking_id = int(detection["tracking_id"])
+            candidate = candidate_scores.setdefault(
+                tracking_id,
+                {"similarity_score": -1.0, "best_timestamp_seconds": 0.0, "best_frame_number": 0, "sample_count": 0},
+            )
+            candidate["sample_count"] += 1
+            if score > candidate["similarity_score"]:
+                candidate["similarity_score"] = score
+                candidate["best_timestamp_seconds"] = round(float(detection["timestamp_seconds"]), 3)
+                candidate["best_frame_number"] = frame_number
+    finally:
+        capture.release()
+
+    results = []
+    for tracking_id, candidate in candidate_scores.items():
+        profile = profile_by_id.get(tracking_id)
+        if profile is None:
+            continue
+        results.append({
+            "tracking_id": tracking_id,
+            "object_id": profile.get("object_id") or f"OBJ-{tracking_id:04d}",
+            "class_name": profile.get("class_name", "object"),
+            "class_tracking_id": profile.get("class_tracking_id"),
+            "identity_status": profile.get("identity_status", "provisional"),
+            "similarity_score": round(float(candidate["similarity_score"]), 4),
+            "best_timestamp_seconds": candidate["best_timestamp_seconds"],
+            "best_frame_number": candidate["best_frame_number"],
+            "sample_count": candidate["sample_count"],
+            "thumbnail_url": profile.get("thumbnail_url"),
+        })
+    results.sort(key=lambda item: item["similarity_score"], reverse=True)
+    return {
+        "job_id": job_id,
+        "object_type": selected_type,
+        "model": "Open Model Zoo OSNet appearance re-identification",
+        "candidate_count": len(results),
+        "results": results[:20],
+        "human_review_required": True,
+        "message": "Candidates are ranked by visual-appearance similarity. Scores are not calibrated probabilities or proof of identity.",
+        "samples_checked": len(samples),
+    }
+
+
+@router.post("/jobs/{job_id}/object-search")
+async def search_object_in_video(
+    job_id: str,
+    target_image: UploadFile = File(...),
+    object_type: str = Form("person"),
+) -> dict:
+    """Find likely appearances of a reference person or road vehicle in an analysed video."""
+    if target_image.content_type and not target_image.content_type.startswith("image/"):
+        raise HTTPException(status_code=415, detail="Upload a reference image, not a video or document.")
+    image_bytes = await target_image.read(MAX_OBJECT_REFERENCE_IMAGE_BYTES + 1)
+    await target_image.close()
+    if not image_bytes:
+        raise HTTPException(status_code=400, detail="The reference image is empty.")
+    if len(image_bytes) > MAX_OBJECT_REFERENCE_IMAGE_BYTES:
+        raise HTTPException(status_code=413, detail="The reference image must be 15 MB or smaller.")
+    return await asyncio.to_thread(_search_object_in_analysis, job_id, image_bytes, object_type)
