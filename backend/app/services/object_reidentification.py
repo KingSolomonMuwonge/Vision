@@ -588,26 +588,33 @@ def verify_tracklets_against_profile_registry(
                         or (family_a == "road_vehicle" and vehicle_dino_score is not None and vehicle_dino_score >= 0.84)
                     ):
                         borderline = True
+                        best_appearance_score = (
+                            appearance_score if appearance_score is not None else vehicle_dino_score
+                        )
                         comparisons.append({
                             "object_id": profile["object_id"],
-                            "score": round(float(appearance_score), 3),
+                            "score": round(float(best_appearance_score), 3),
                             "decision": "uncertain",
                             "reason": "appearance is close but motion or secondary evidence did not pass",
+                            "osnet_similarity": round(float(appearance_score), 3) if appearance_score is not None else None,
                             "vehicle_dino_similarity": round(float(vehicle_dino_score), 3) if vehicle_dino_score is not None else None,
-                            "vehicle_dino_similarity": round(float(vehicle_dino_score), 3) if vehicle_dino_score is not None else None,
-                        })
-                    elif histogram_score is not None and histogram_score >= 0.88:
-                        borderline = True
-                        comparisons.append({
-                            "object_id": profile["object_id"],
-                            "score": round(float(histogram_score), 3),
-                            "decision": "uncertain",
-                            "reason": "colour similarity alone is insufficient to merge",
+                            "colour_similarity": round(float(histogram_score), 3) if histogram_score is not None else None,
                         })
                     else:
+                        # Colour histograms are intentionally corroborative only.
+                        # Similar colour cannot identify two objects as the same,
+                        # nor should it quarantine a well-supported new identity:
+                        # common paint colours and scene illumination create many
+                        # unrelated high histogram scores.
                         comparisons.append({
-                            "object_id": profile["object_id"], "score": None,
-                            "decision": "no_match", "reason": "identity evidence below threshold",
+                            "object_id": profile["object_id"],
+                            "score": round(float(histogram_score), 3) if histogram_score is not None else None,
+                            "decision": "no_match",
+                            "reason": (
+                                "colour similarity is corroborative only; learned appearance did not pass"
+                                if histogram_score is not None and histogram_score >= 0.88 else
+                                "identity evidence below threshold"
+                            ),
                         })
                 else:
                     comparisons.append({

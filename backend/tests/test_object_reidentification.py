@@ -305,6 +305,34 @@ class ObjectReIdentificationTests(unittest.TestCase):
         self.assertEqual(diagnostics["decisions"][1]["comparisons"][0]["decision"], "conflict")
 
 
+    def test_colour_similarity_alone_does_not_quarantine_well_supported_new_identity(self) -> None:
+        first_embedding = descriptor(0)
+        second_embedding = descriptor(1)
+        tracklets = {
+            1: [
+                observation(frame, 20 + frame, embedding=first_embedding)
+                for frame in range(6)
+            ],
+            2: [
+                observation(frame, 40 + frame, embedding=second_embedding)
+                for frame in range(6, 12)
+            ],
+        }
+        objects, mapping, metadata, merged, diagnostics = verify_tracklets_against_profile_registry(tracklets, 10)
+        self.assertEqual(merged, 0)
+        self.assertEqual(set(objects), {1, 2})
+        self.assertEqual(mapping, {1: 1, 2: 2})
+        # Both candidates have strong independent embeddings; identical colour
+        # histograms must not make the second candidate provisional.
+        self.assertEqual(metadata[2]["identity_status"], "verified")
+        self.assertEqual(diagnostics["decisions"][1]["decision"], "verified")
+        self.assertTrue(
+            any(
+                item["reason"].startswith("colour similarity is corroborative only")
+                for item in diagnostics["decisions"][1]["comparisons"]
+            )
+        )
+
     def test_registry_quarantines_borderline_candidate_as_provisional(self) -> None:
         near_match = [0.78, (1.0 - 0.78 ** 2) ** 0.5] + [0.0] * 30
         tracklets = {
