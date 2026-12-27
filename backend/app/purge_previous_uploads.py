@@ -1,9 +1,8 @@
 #!/usr/bin/env python3
 """One-shot, guarded cleanup of old Vision video uploads and their analysis artifacts.
 
-This command is intended to run once from the Railway service container with
-its persistent volume mounted. It deliberately preserves the SQLite database
-file/schema, camera/application data, and model caches.
+Run once from the Railway service container with its persistent volume mounted.
+The SQLite database file/schema, camera/application data, and model caches stay intact.
 """
 from __future__ import annotations
 
@@ -14,6 +13,7 @@ import sqlite3
 import sys
 from pathlib import Path
 
+# This file is copied into /app/app by backend/Dockerfile.
 APP_ROOT = Path(__file__).resolve().parents[1]
 
 
@@ -109,8 +109,6 @@ def main() -> int:
         video_rows = connection.execute(
             "SELECT storage_path FROM videos"
         ).fetchall()
-        # All database-referenced originals must resolve inside the configured
-        # uploads folder. A mismatch is treated as a safety failure.
         for row in video_rows:
             candidate = Path(row["storage_path"])
             if not candidate.is_absolute():
@@ -136,7 +134,6 @@ def main() -> int:
         removed_files += file_count
         recovered_bytes += byte_count
 
-    # Clear only video-related rows; keep the database file and its schema.
     with sqlite3.connect(database_path, timeout=30) as connection:
         connection.execute("PRAGMA foreign_keys = ON")
         connection.execute("BEGIN IMMEDIATE")
