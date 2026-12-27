@@ -20,9 +20,9 @@ logger = logging.getLogger(__name__)
 
 VEHICLE_CLASSES = {"car", "bus", "truck"}
 PERSON_CLASSES = {"person"}
-REID_SAMPLES_PER_CLIP = 24
+REID_SAMPLES_PER_CLIP = 36
 REID_MIN_SAMPLE_INTERVAL_SECONDS = 0.75
-REID_MAX_SAMPLES_PER_TRACK = 24
+REID_MAX_SAMPLES_PER_TRACK = 32
 
 
 def reid_sample_interval_seconds(duration_seconds: float | None) -> float:

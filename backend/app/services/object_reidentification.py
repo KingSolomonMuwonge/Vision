@@ -509,7 +509,10 @@ def _candidate_has_enough_identity_evidence(observations: list[dict], fps: float
     never be mixed. A road vehicle can use either specialist; people continue
     to require the person OSNet model.
     """
-    if len(observations) < 6:
+    # Four detections plus two well-separated learned embeddings are enough
+    # for a short, clean tracklet. The independent-embedding and 0.5s checks
+    # below remain mandatory, so a few adjacent boxes alone cannot verify it.
+    if len(observations) < 4:
         return False
     safe_fps = max(1.0, float(fps))
     family = class_family(str(observations[0].get("class_name", "object")))

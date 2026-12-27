@@ -368,6 +368,18 @@ class ObjectReIdentificationTests(unittest.TestCase):
         self.assertEqual(metadata[1]["identity_status"], "provisional")
         self.assertEqual(diagnostics["decisions"][0]["decision"], "provisional")
 
+    def test_four_observations_with_two_separated_osnet_embeddings_can_verify(self) -> None:
+        vehicle = descriptor(14)
+        track = [
+            observation(0, 20, embedding=vehicle),
+            observation(1, 21, embedding=None),
+            observation(4, 22, embedding=None),
+            observation(5, 23, embedding=vehicle),
+        ]
+        _, _, metadata, _, diagnostics = verify_tracklets_against_profile_registry({1: track}, 10)
+        self.assertEqual(metadata[1]["identity_status"], "verified")
+        self.assertEqual(diagnostics["decisions"][0]["decision"], "verified")
+
     def test_vehicle_dino_embeddings_can_verify_a_new_vehicle_without_osnet(self) -> None:
         dino_embedding = descriptor(9)
         track = [

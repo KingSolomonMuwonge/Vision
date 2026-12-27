@@ -24,15 +24,19 @@ class ReIdFeatureTests(unittest.TestCase):
         self.assertEqual(person["height"], 256)
         self.assertEqual(person["embedding_dimensions"], 256)
 
-    def test_reid_sampling_captures_more_than_twelve_viewpoints(self) -> None:
-        self.assertEqual(REID_MAX_SAMPLES_PER_TRACK, 24)
+    def test_reid_sampling_captures_up_to_thirty_two_viewpoints(self) -> None:
+        self.assertEqual(REID_MAX_SAMPLES_PER_TRACK, 32)
 
     def test_reid_sampling_interval_is_shorter_for_a_28_second_clip(self) -> None:
-        self.assertAlmostEqual(reid_sample_interval_seconds(28.0), 28.0 / 24.0, places=6)
+        self.assertAlmostEqual(reid_sample_interval_seconds(28.0), 28.0 / 36.0, places=6)
 
     def test_reid_sampling_interval_has_a_safe_minimum_for_short_clips(self) -> None:
         self.assertEqual(reid_sample_interval_seconds(5.0), 0.75)
         self.assertEqual(reid_sample_interval_seconds(None), 0.75)
+
+    def test_reid_sampling_interval_handles_invalid_duration(self) -> None:
+        self.assertEqual(reid_sample_interval_seconds(float("nan")), 0.75)
+        self.assertEqual(reid_sample_interval_seconds(-5.0), 0.75)
 
     def test_colour_histogram_is_normalised_and_compact(self) -> None:
         crop = np.zeros((80, 120, 3), dtype=np.uint8)
