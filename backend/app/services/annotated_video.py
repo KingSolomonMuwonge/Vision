@@ -265,7 +265,7 @@ def render_annotated_video(
         height, width = first_frame.shape[:2]
         output_width, output_height = width + (width % 2), height + (height % 2)
         command = [
-            ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+            ffmpeg, "-hide_banner", "-loglevel", "error", "-y",
             "-filter_threads", "1",
             "-f", "rawvideo", "-pix_fmt", "bgr24",
             "-video_size", f"{output_width}x{output_height}",
