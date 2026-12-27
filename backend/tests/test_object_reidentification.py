@@ -325,6 +325,19 @@ class ObjectReIdentificationTests(unittest.TestCase):
             item["vehicle_recognition"] = {"make": "Honda", "make_confidence": 0.96}
         self.assertIsNone(_tracklet_match(first, second, 10))
 
+    def test_registry_does_not_finalize_short_unmatched_tracklet(self) -> None:
+        vehicle = descriptor(12)
+        tracklets = {
+            1: [
+                observation(0, 20, embedding=vehicle),
+                observation(1, 21, embedding=vehicle),
+                observation(2, 22, embedding=vehicle),
+            ],
+        }
+        _, _, metadata, _, diagnostics = verify_tracklets_against_profile_registry(tracklets, 10)
+        self.assertEqual(metadata[1]["identity_status"], "provisional")
+        self.assertEqual(diagnostics["decisions"][0]["decision"], "provisional")
+
 
 if __name__ == "__main__":
     unittest.main()

@@ -94,10 +94,13 @@ class VehicleDINORecognizer:
         self._inferences = 0
         self._inference_failures = 0
         self._last_inference_error: str | None = None
+        self._load_attempted = False
+        self._download_verified = False
 
     def _load(self) -> bool:
         if self._session is not None:
             return True
+        self._load_attempted = True
         if self._error:
             return False
         with self._lock:
@@ -114,6 +117,7 @@ class VehicleDINORecognizer:
                 if _sha256(MODEL_PATH) != MODEL_SHA256:
                     MODEL_PATH.unlink(missing_ok=True)
                     raise RuntimeError("VehicleDINO model SHA-256 verification failed.")
+                self._download_verified = True
                 _download(REPO_BASE + "vehicledino_makes.json", MAKE_PATH)
                 _download(REPO_BASE + "vehicledino_models.json", MODEL_LABEL_PATH)
                 self._makes = json.loads(MAKE_PATH.read_text(encoding="utf-8"))
@@ -200,7 +204,13 @@ class VehicleDINORecognizer:
         return {
             "name": "VehicleDINO INT8",
             "status": "loaded" if self._session is not None else ("unavailable" if self._error else "not_loaded"),
+            "load_attempted": self._load_attempted,
+            "download_checksum_verified": self._download_verified,
+            "model_loaded": self._session is not None,
             "inferences": self._inferences,
+            "inference_success_rate": round(
+                self._inferences / max(1, self._inferences + self._inference_failures), 3
+            ),
             "inference_failures": self._inference_failures,
             "last_inference_error": self._last_inference_error,
             "error": self._error,

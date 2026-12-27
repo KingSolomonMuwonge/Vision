@@ -53,6 +53,8 @@ class AnalysisSummary(BaseModel):
     raw_tracker_ids: int = 0
     merged_track_fragments: int = 0
     identity_engine: str = "video-local object association"
+    identity_registry: dict = Field(default_factory=dict)
+    vehicle_recognition: dict = Field(default_factory=dict)
     camera_motion_compensation: dict[str, float | int] = Field(default_factory=dict)
     reidentification_models: dict = Field(default_factory=dict)
     duration_seconds: float = 0.0
@@ -79,6 +81,16 @@ class ObjectIdentityRead(BaseModel):
     tracklet_ids: list[int] = Field(default_factory=list)
     identity_confidence: float = 1.0
     identity_method: str = "legacy single tracking segment"
+    identity_status: str = "provisional"
+    vehicle_make: str | None = None
+    vehicle_model: str | None = None
+    vehicle_make_confidence: float = 0.0
+    vehicle_model_confidence: float = 0.0
+    vehicle_make_consistency: float = 0.0
+    vehicle_model_consistency: float = 0.0
+    vehicle_recognition_model: str | None = None
+    vehicle_recognition_observations: int = 0
+    vehicle_reid_embedding_samples: int = 0
     class_id: int
     class_name: str
     class_tracking_id: int

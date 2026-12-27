@@ -502,6 +502,21 @@ def camera_stabilised_center(item: dict) -> tuple[float, float]:
 
 
 
+def _candidate_has_enough_identity_evidence(observations: list[dict], fps: float) -> bool:
+    """Require repeated, temporally separated appearance evidence before finalizing a new identity."""
+    if len(observations) < 6:
+        return False
+    first_frame = int(observations[0]["frame_number"])
+    last_frame = int(observations[-1]["frame_number"])
+    if (last_frame - first_frame) / max(1.0, fps) < 0.5:
+        return False
+    embeddings = _embedding_samples(observations, "reid_embedding")
+    # One crop cannot reliably distinguish a new object from a tracker fragment.
+    if len(embeddings) < 2:
+        return False
+    return sum(1 for sample in embeddings if sample["quality"] > 0) >= 2
+
+
 def verify_tracklets_against_profile_registry(
     tracklets: dict[int, list[dict]],
     fps: float,
@@ -598,6 +613,8 @@ def verify_tracklets_against_profile_registry(
             profile = next(item for item in registry if item["tracking_id"] == chosen_id)
             profile["observations"].extend(candidate)
             profile["observations"].sort(key=lambda item: int(item["frame_number"]))
+            if _candidate_has_enough_identity_evidence(profile["observations"], safe_fps):
+                profile["status"] = "verified"
             profile["tracklet_ids"].append(track_id)
             profile["scores"].append(float(strong[0]["score"]))
             profile["comparisons"].append({
@@ -617,7 +634,11 @@ def verify_tracklets_against_profile_registry(
         object_id = f"OBJ-{sequence:04d}"
         # A candidate close to an existing profile is deliberately quarantined
         # from permanent identity claims until more evidence becomes available.
-        status = "provisional" if borderline else "verified"
+        status = (
+            "provisional"
+            if borderline or not _candidate_has_enough_identity_evidence(candidate, safe_fps)
+            else "verified"
+        )
         profile = {
             "tracking_id": track_id, "object_id": object_id,
             "observations": list(candidate), "tracklet_ids": [track_id],
@@ -631,7 +652,9 @@ def verify_tracklets_against_profile_registry(
             "reason": (
                 "near-match needs more evidence; no permanent identity merge made"
                 if borderline else
-                "no existing profile passed the identity gate"
+                "insufficient independent appearance samples to finalize a new identity"
+                if status == "provisional" else
+                "no existing profile passed the identity gate and repeated appearance evidence is sufficient"
             ),
         })
 

@@ -7,6 +7,7 @@ policy and interpolate only across short observation gaps.
 from __future__ import annotations
 
 import logging
+import math
 import os
 import shutil
 import subprocess
@@ -232,7 +233,7 @@ def render_annotated_video(
     minimum_observations: int = MIN_TRACK_OBSERVATIONS,
     max_interpolation_gap_seconds: float = MAX_INTERPOLATION_GAP_SECONDS,
 ) -> tuple[Path, int, str | None]:
-    """Render confirmed interpolated tracks at source FPS and mux original audio."""
+    """Stream annotated frames directly to FFmpeg, avoiding a disk-heavy intermediate MP4."""
     ffmpeg = shutil.which("ffmpeg")
     if not ffmpeg:
         raise RuntimeError("FFmpeg is not installed; cannot encode a browser-compatible annotated MP4.")
@@ -243,14 +244,12 @@ def render_annotated_video(
         raise RuntimeError("The source video could not be reopened for annotated-video rendering.")
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    silent_path = output_path.with_name("annotated_silent.mp4")
     encoded_path = output_path.with_name("annotated_encoded.tmp.mp4")
-    writer = None
+    process = None
     rendered_frames = 0
-
     try:
         fps = float(capture.get(cv2.CAP_PROP_FPS) or 0.0)
-        if not fps or fps <= 0:
+        if not fps or not math.isfinite(fps):
             fps = 25.0
         total_frames = max(0, int(capture.get(cv2.CAP_PROP_FRAME_COUNT) or 0))
         ok, first_frame = capture.read()
@@ -263,40 +262,50 @@ def render_annotated_video(
             minimum_observations=minimum_observations,
         )
         max_gap_frames = max(1, int(round(fps * max(0.25, max_interpolation_gap_seconds))))
-
         height, width = first_frame.shape[:2]
-        output_width = width + (width % 2)
-        output_height = height + (height % 2)
-        fourcc = cv2.VideoWriter_fourcc(*"mp4v")
-        writer = cv2.VideoWriter(str(silent_path), fourcc, fps, (output_width, output_height))
-        if not writer.isOpened():
-            raise RuntimeError("OpenCV could not initialize the annotated-video encoder.")
+        output_width, output_height = width + (width % 2), height + (height % 2)
+        command = [
+            ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
+            "-filter_threads", "1",
+            "-f", "rawvideo", "-pix_fmt", "bgr24",
+            "-video_size", f"{output_width}x{output_height}",
+            "-framerate", f"{fps:.6f}", "-i", "pipe:0",
+            "-i", str(source_path),
+            "-map", "0:v:0", "-map", "1:a?",
+            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "27",
+            "-threads", "1", "-pix_fmt", "yuv420p",
+            "-c:a", "aac", "-b:a", "96k", "-threads", "1",
+            "-max_muxing_queue_size", "1024",
+            "-movflags", "+faststart", "-shortest", str(encoded_path),
+        ]
+        try:
+            process = subprocess.Popen(
+                command, stdin=subprocess.PIPE, stdout=subprocess.DEVNULL, stderr=subprocess.PIPE
+            )
+        except OSError as error:
+            raise RuntimeError(f"Could not start FFmpeg: {error}") from error
 
         cursors: dict[int, int] = {}
         frame_number = 0
         frame = first_frame
         callback_interval = max(1, total_frames // 10) if total_frames else 100
-
         while True:
             for item in interpolate_track_boxes(
-                render_tracks,
-                frame_number,
-                cursors,
-                max_gap_frames=max_gap_frames,
+                render_tracks, frame_number, cursors, max_gap_frames=max_gap_frames
             ):
                 _draw_track(frame, item)
-
             if output_width != width or output_height != height:
                 frame = cv2.copyMakeBorder(
                     frame, 0, output_height - height, 0, output_width - width,
                     cv2.BORDER_CONSTANT, value=(0, 0, 0),
                 )
-            writer.write(frame)
+            try:
+                process.stdin.write(frame.tobytes())
+            except (BrokenPipeError, OSError) as error:
+                raise RuntimeError("FFmpeg stopped accepting annotated frames.") from error
             rendered_frames += 1
-
             if progress_callback and rendered_frames % callback_interval == 0:
                 progress_callback(rendered_frames, total_frames)
-
             frame_number += 1
             ok, frame = capture.read()
             if not ok or frame is None:
@@ -304,85 +313,23 @@ def render_annotated_video(
 
         if rendered_frames == 0:
             raise RuntimeError("The annotated video contained no renderable frames.")
-
-        writer.release()
-        writer = None
-        capture.release()
-
-        command = [
-            ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
-            "-filter_threads", "1",
-            "-i", str(silent_path), "-i", str(source_path),
-            "-map", "0:v:0", "-map", "1:a?",
-            "-c:v", "libx264", "-preset", "ultrafast", "-crf", "24",
-            "-threads", "1", "-pix_fmt", "yuv420p",
-            "-c:a", "aac", "-b:a", "96k", "-threads", "1",
-            "-max_muxing_queue_size", "1024",
-            "-movflags", "+faststart", "-shortest", str(encoded_path),
-        ]
-        try:
-            result = subprocess.run(
-                command, check=False, capture_output=True, text=True, timeout=None
+        process.stdin.close()
+        stderr = process.stderr.read().decode("utf-8", errors="replace") if process.stderr else ""
+        return_code = process.wait()
+        if return_code != 0 or not encoded_path.is_file() or encoded_path.stat().st_size <= 0:
+            raise RuntimeError(
+                "FFmpeg could not encode the annotated MP4: "
+                + (stderr.strip()[-1200:] or f"exit code {return_code}")
             )
-        except OSError as error:
-            raise RuntimeError(f"Could not start FFmpeg: {error}") from error
-
-        def describe_failure(process_result: subprocess.CompletedProcess) -> str:
-            detail = (process_result.stderr or process_result.stdout or "").strip()
-            if not detail:
-                detail = f"exit code {process_result.returncode}; no diagnostic output"
-            return detail[-1200:]
-
-        video_note: str | None = None
-        output_is_valid = (
-            result.returncode == 0
-            and encoded_path.is_file()
-            and encoded_path.stat().st_size > 0
-        )
-        if not output_is_valid:
-            mux_failure = describe_failure(result)
-            logger.warning(
-                "FFmpeg audio-mux encode failed for %s (%s); retrying video-only: %s",
-                source_path.name,
-                result.returncode,
-                mux_failure,
-            )
-            encoded_path.unlink(missing_ok=True)
-            fallback_command = [
-                ffmpeg, "-hide_banner", "-loglevel", "error", "-nostdin", "-y",
-                "-filter_threads", "1",
-                "-i", str(silent_path),
-                "-map", "0:v:0", "-an",
-                "-c:v", "libx264", "-preset", "ultrafast", "-crf", "25",
-                "-threads", "1", "-pix_fmt", "yuv420p",
-                "-movflags", "+faststart", str(encoded_path),
-            ]
-            fallback_result = subprocess.run(
-                fallback_command, check=False, capture_output=True, text=True, timeout=None
-            )
-            fallback_is_valid = (
-                fallback_result.returncode == 0
-                and encoded_path.is_file()
-                and encoded_path.stat().st_size > 0
-            )
-            if not fallback_is_valid:
-                fallback_failure = describe_failure(fallback_result)
-                raise RuntimeError(
-                    "FFmpeg could not encode the annotated MP4. "
-                    f"Audio-mux attempt: {mux_failure}. "
-                    f"Video-only retry: {fallback_failure}."
-                )
-            video_note = (
-                "The annotated MP4 is ready, but the original audio could not be retained. "
-                "The video was successfully generated without audio."
-            )
-            logger.warning("Generated video-only annotated MP4 for %s", source_path.name)
-
         encoded_path.replace(output_path)
-        return output_path, rendered_frames, video_note
+        return output_path, rendered_frames, None
     finally:
-        if writer is not None:
-            writer.release()
+        if process is not None and process.poll() is None:
+            try:
+                if process.stdin and not process.stdin.closed:
+                    process.stdin.close()
+            except OSError:
+                pass
+            process.wait()
         capture.release()
-        silent_path.unlink(missing_ok=True)
         encoded_path.unlink(missing_ok=True)

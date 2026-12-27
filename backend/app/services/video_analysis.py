@@ -439,7 +439,9 @@ def _run_job(job_id: str) -> None:
                     _draw_preview(preview_frame, preview_boxes, preview_path)
 
         source_size_bytes = video_path.stat().st_size
-        minimum_free_bytes = int(source_size_bytes * 2.0) + 32 * 1024 * 1024
+        # The renderer streams frames directly to a single H.264 output; no
+        # full-size intermediate MP4 is written to the persistent volume.
+        minimum_free_bytes = int(source_size_bytes * 1.25) + 8 * 1024 * 1024
         free_bytes = shutil.disk_usage(DATA_DIR).free
 
         if free_bytes < minimum_free_bytes:
@@ -470,7 +472,7 @@ def _run_job(job_id: str) -> None:
                 annotated_video_path, rendered_frame_count, annotated_video_note = render_annotated_video(
                     video_path,
                     output_path,
-                    track_history,
+                    renderable_tracks,
                     progress_callback=report_render_progress,
                     confidence_threshold=ANNOTATION_CONFIDENCE_THRESHOLD,
                     minimum_observations=MIN_TRACK_OBSERVATIONS,
