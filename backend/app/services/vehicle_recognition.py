@@ -20,6 +20,8 @@ import onnxruntime as ort
 
 logger = logging.getLogger(__name__)
 
+from app.services.onnx_contracts import onnx_shape_matches
+
 MODEL_URL = "https://huggingface.co/wms2537/VehicleDINO/resolve/main/vehicledino_dinov2_int8.onnx"
 MODEL_SHA256 = "c8ad401d0fe1f319ab59a12ad0033ac932741823dc732ab461c73d614467870c"
 REPO_BASE = "https://huggingface.co/wms2537/VehicleDINO/resolve/main/"
@@ -88,6 +90,7 @@ class VehicleDINORecognizer:
         self._session: ort.InferenceSession | None = None
         self._input_name: str | None = None
         self._outputs: dict[str, int] = {}
+        self._output_shapes: dict[str, list[int]] = {}
         self._makes: list[str] = []
         self._models: list[str] = []
         self._error: str | None = None
@@ -139,14 +142,32 @@ class VehicleDINORecognizer:
                 outputs = session.get_outputs()
                 if len(inputs) != 1 or inputs[0].name != "images":
                     raise RuntimeError("Unexpected VehicleDINO ONNX input contract.")
-                if list(inputs[0].shape) != [1, 3, 560, 560] or inputs[0].type != "tensor(float)":
-                    raise RuntimeError(f"Unexpected VehicleDINO input shape/type: {inputs[0].shape}/{inputs[0].type}")
+                expected_input_shape = [1, 3, 560, 560]
+                if not onnx_shape_matches(inputs[0].shape, expected_input_shape) or inputs[0].type != "tensor(float)":
+                    raise RuntimeError(
+                        f"Unexpected VehicleDINO input shape/type: {inputs[0].shape}/{inputs[0].type}; "
+                        f"expected runtime shape {expected_input_shape}."
+                    )
                 names = [item.name for item in outputs]
                 required = {"makes", "models", "reid_embeds"}
                 if not required.issubset(names):
                     raise RuntimeError(f"VehicleDINO is missing required outputs: {sorted(required - set(names))}")
+                expected_output_shapes = {
+                    "makes": [1, 1, len(self._makes)],
+                    "models": [1, 1, len(self._models)],
+                    "reid_embeds": [1, 1, 256],
+                }
+                output_metadata = {item.name: item for item in outputs}
+                for output_name, expected_shape in expected_output_shapes.items():
+                    metadata = output_metadata[output_name]
+                    if metadata.type != "tensor(float)" or not onnx_shape_matches(metadata.shape, expected_shape):
+                        raise RuntimeError(
+                            f"Unexpected VehicleDINO {output_name} output: "
+                            f"{metadata.shape}/{metadata.type}; expected runtime shape {expected_shape}."
+                        )
                 self._input_name = inputs[0].name
                 self._outputs = {name: index for index, name in enumerate(names)}
+                self._output_shapes = expected_output_shapes
                 self._session = session
                 logger.info("VehicleDINO INT8 model loaded and ONNX contract validated")
                 return True
@@ -181,10 +202,28 @@ class VehicleDINORecognizer:
             by_name = {name: np.asarray(raw[index]) for name, index in self._outputs.items()}
             make = _top_label(by_name["makes"], self._makes, 0.35)
             model = _top_label(by_name["models"], self._models, 0.25)
-            embedding = np.asarray(by_name["reid_embeds"], dtype=np.float32).reshape(-1)
-            norm = float(np.linalg.norm(embedding))
-            if embedding.size != 256 or not np.all(np.isfinite(embedding)) or norm <= 1e-8:
-                raise RuntimeError("VehicleDINO returned an invalid 256-dimensional Re-ID vector.")
+            embedding_output = np.asarray(by_name["reid_embeds"])
+            embedding = np.asarray(embedding_output, dtype=np.float32).reshape(-1)
+            finite_mask = np.isfinite(embedding)
+            finite_values = embedding[finite_mask]
+            value_range = (
+                f"[{float(finite_values.min()):.6g}, {float(finite_values.max()):.6g}]"
+                if finite_values.size else "unavailable"
+            )
+            norm = float(np.linalg.norm(finite_values)) if finite_values.size else float("nan")
+            if (
+                embedding_output.shape != (1, 1, 256)
+                or embedding.size != 256
+                or not np.all(finite_mask)
+                or not np.isfinite(norm)
+                or norm <= 1e-8
+            ):
+                raise RuntimeError(
+                    "VehicleDINO returned an invalid Re-ID tensor: "
+                    f"shape={embedding_output.shape}, dtype={embedding_output.dtype}, "
+                    f"size={embedding.size}, finite={int(finite_mask.sum())}/{embedding.size}, "
+                    f"range={value_range}, finite_l2={norm:.6g}; expected (1, 1, 256)."
+                )
             self._inferences += 1
             return {
                 "make": make["label"],
@@ -213,6 +252,7 @@ class VehicleDINORecognizer:
             ),
             "inference_failures": self._inference_failures,
             "last_inference_error": self._last_inference_error,
+            "validated_output_shapes": self._output_shapes,
             "error": self._error,
             "cache_directory": str(MODEL_DIR),
             "plate_ocr_enabled": False,

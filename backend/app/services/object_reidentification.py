@@ -503,18 +503,33 @@ def camera_stabilised_center(item: dict) -> tuple[float, float]:
 
 
 def _candidate_has_enough_identity_evidence(observations: list[dict], fps: float) -> bool:
-    """Require repeated, temporally separated appearance evidence before finalizing a new identity."""
+    """Require two quality embeddings from the same model at least 0.5s apart.
+
+    VehicleDINO and OSNet embeddings occupy different vector spaces and must
+    never be mixed. A road vehicle can use either specialist; people continue
+    to require the person OSNet model.
+    """
     if len(observations) < 6:
         return False
-    first_frame = int(observations[0]["frame_number"])
-    last_frame = int(observations[-1]["frame_number"])
-    if (last_frame - first_frame) / max(1.0, fps) < 0.5:
-        return False
-    embeddings = _embedding_samples(observations, "reid_embedding")
-    # One crop cannot reliably distinguish a new object from a tracker fragment.
-    if len(embeddings) < 2:
-        return False
-    return sum(1 for sample in embeddings if sample["quality"] > 0) >= 2
+    safe_fps = max(1.0, float(fps))
+    family = class_family(str(observations[0].get("class_name", "object")))
+    fields = (
+        ("reid_embedding", "vehicle_dino_embedding")
+        if family == "road_vehicle" else
+        ("reid_embedding",) if family == "person" else
+        ()
+    )
+    for field in fields:
+        embeddings = _embedding_samples(observations, field)
+        reliable = [sample for sample in embeddings if sample["quality"] > 0]
+        # Adjacent duplicate crops are not enough to verify a physical identity.
+        if len(reliable) >= 2:
+            frame_span = max(sample["frame"] for sample in reliable) - min(
+                sample["frame"] for sample in reliable
+            )
+            if frame_span / safe_fps >= 0.5:
+                return True
+    return False
 
 
 def verify_tracklets_against_profile_registry(

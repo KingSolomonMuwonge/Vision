@@ -14,6 +14,7 @@ import numpy as np
 import onnxruntime as ort
 
 from app.services.database import DATA_DIR
+from app.services.onnx_contracts import onnx_shape_matches
 
 logger = logging.getLogger(__name__)
 
@@ -102,6 +103,11 @@ class ReIdFeatureExtractor:
         self._failures: dict[str, str] = {}
         self._lock = threading.Lock()
         self._histogram_cache: dict[int, list[float]] = {}
+        self._inference_stats: dict[str, dict[str, int]] = {
+            name: {"attempted": 0, "succeeded": 0, "failed": 0}
+            for name in _MODEL_SPECS
+        }
+        self._last_inference_errors: dict[str, str] = {}
 
     def _session(self, model_name: str) -> tuple[ort.InferenceSession, str, str] | None:
         if model_name in self._sessions:
@@ -131,14 +137,16 @@ class ReIdFeatureExtractor:
                 expected = (
                     [1, 3, _MODEL_SPECS[model_name]["height"], _MODEL_SPECS[model_name]["width"]]
                 )
-                if inputs[0].shape != expected or inputs[0].type != "tensor(float)":
+                if not onnx_shape_matches(inputs[0].shape, expected) or inputs[0].type != "tensor(float)":
                     raise RuntimeError(
-                        f"Unexpected {model_name} ReID input: {inputs[0].shape} / {inputs[0].type}."
+                        f"Unexpected {model_name} ReID input: {inputs[0].shape} / {inputs[0].type}; "
+                        f"expected runtime shape {expected}."
                     )
                 expected_output = [1, int(_MODEL_SPECS[model_name]["embedding_dimensions"])]
-                if outputs[0].shape != expected_output or outputs[0].type != "tensor(float)":
+                if not onnx_shape_matches(outputs[0].shape, expected_output) or outputs[0].type != "tensor(float)":
                     raise RuntimeError(
-                        f"Unexpected {model_name} ReID output: {outputs[0].shape} / {outputs[0].type}."
+                        f"Unexpected {model_name} ReID output: {outputs[0].shape} / {outputs[0].type}; "
+                        f"expected runtime shape {expected_output}."
                     )
                 self._sessions[model_name] = (session, inputs[0].name, outputs[0].name)
                 logger.info("Loaded %s ReID model on CPU", model_name)
@@ -222,20 +230,57 @@ class ReIdFeatureExtractor:
                 resized.transpose(2, 0, 1)[None],
                 dtype=np.float32,
             )
-            raw = np.asarray(session.run([output_name], {input_name: tensor})[0]).reshape(-1)
-            if raw.size < 64 or not np.all(np.isfinite(raw)):
-                raise RuntimeError(f"{model_name} ReID model returned an invalid embedding.")
-            norm = float(np.linalg.norm(raw))
-            if norm <= 1e-8:
-                raise RuntimeError(f"{model_name} ReID model returned a zero embedding.")
-            embedding = (raw / norm).astype(np.float32).round(6).tolist()
+            stats = self._inference_stats[model_name]
+            stats["attempted"] += 1
+            output = np.asarray(session.run([output_name], {input_name: tensor})[0])
+            expected_dimensions = int(spec["embedding_dimensions"])
+            expected_shape = (1, expected_dimensions)
+            numeric = np.asarray(output, dtype=np.float32)
+            finite_mask = np.isfinite(numeric)
+            finite_values = numeric[finite_mask]
+            value_range = (
+                f"[{float(finite_values.min()):.6g}, {float(finite_values.max()):.6g}]"
+                if finite_values.size else "unavailable"
+            )
+            norm = float(np.linalg.norm(finite_values)) if finite_values.size else float("nan")
+            diagnostics = (
+                f"shape={tuple(output.shape)}, dtype={output.dtype}, size={numeric.size}, "
+                f"finite={int(finite_mask.sum())}/{numeric.size}, range={value_range}, "
+                f"finite_l2={norm:.6g}"
+            )
+            if numeric.shape != expected_shape:
+                raise RuntimeError(
+                    f"{model_name} ReID output shape mismatch: expected {expected_shape}; {diagnostics}."
+                )
+            if numeric.size != expected_dimensions or not np.all(finite_mask):
+                raise RuntimeError(
+                    f"{model_name} ReID output contains an invalid embedding; "
+                    f"expected {expected_dimensions} finite values; {diagnostics}."
+                )
+            if not np.isfinite(norm) or norm <= 1e-8:
+                raise RuntimeError(
+                    f"{model_name} ReID output has an invalid/zero norm; {diagnostics}."
+                )
+            stats["succeeded"] += 1
+            embedding = (numeric.reshape(-1) / norm).astype(np.float32).round(6).tolist()
+            self._last_inference_errors.pop(model_name, None)
             return {
                 "embedding": embedding,
                 "embedding_model": model_name,
                 "colour_histogram": colour_histogram,
             }
         except Exception as error:
-            logger.warning("%s ReID inference failed; using colour and trajectory evidence: %s", model_name, error)
+            stats = self._inference_stats[model_name]
+            stats["failed"] += 1
+            message = str(error)[:500]
+            self._last_inference_errors[model_name] = message
+            if stats["failed"] == 1 or stats["failed"] % 100 == 0:
+                logger.warning(
+                    "%s ReID inference failed (%s failures); using colour and trajectory evidence: %s",
+                    model_name,
+                    stats["failed"],
+                    error,
+                )
             return {
                 "embedding": None,
                 "embedding_model": None,
@@ -248,5 +293,12 @@ class ReIdFeatureExtractor:
             "unavailable_models": dict(self._failures),
             "model_descriptors": {
                 name: "Open Model Zoo OSNet appearance embedding" for name in self._sessions
+            },
+            "inference_stats": {
+                name: {
+                    **self._inference_stats[name],
+                    "last_error": self._last_inference_errors.get(name),
+                }
+                for name in _MODEL_SPECS
             },
         }

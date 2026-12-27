@@ -23,6 +23,7 @@ def observation(
     class_id: int = 2,
     class_name: str = "car",
     embedding: list[float] | None = None,
+    vehicle_dino_embedding: list[float] | None = None,
     colour: str = "blue",
     confidence: float = 0.9,
     width: float = 50.0,
@@ -40,6 +41,7 @@ def observation(
         "camera_center_x": x1 + width / 2.0,
         "camera_center_y": 20.0 + height / 2.0,
         "reid_embedding": embedding,
+        "vehicle_dino_embedding": vehicle_dino_embedding,
         "colour_histogram": descriptor(0),
         "appearance": {
             "dominant_color": colour,
@@ -335,6 +337,45 @@ class ObjectReIdentificationTests(unittest.TestCase):
             ],
         }
         _, _, metadata, _, diagnostics = verify_tracklets_against_profile_registry(tracklets, 10)
+        self.assertEqual(metadata[1]["identity_status"], "provisional")
+        self.assertEqual(diagnostics["decisions"][0]["decision"], "provisional")
+
+    def test_vehicle_dino_embeddings_can_verify_a_new_vehicle_without_osnet(self) -> None:
+        dino_embedding = descriptor(9)
+        track = [
+            observation(
+                frame, 20 + frame, embedding=None,
+                vehicle_dino_embedding=dino_embedding if frame in (0, 5) else None,
+            )
+            for frame in range(6)
+        ]
+        _, _, metadata, _, diagnostics = verify_tracklets_against_profile_registry({1: track}, 10)
+        self.assertEqual(metadata[1]["identity_status"], "verified")
+        self.assertEqual(diagnostics["decisions"][0]["decision"], "verified")
+
+    def test_vehicle_dino_embeddings_must_be_temporally_separated(self) -> None:
+        dino_embedding = descriptor(9)
+        track = [
+            observation(
+                frame, 20 + frame, embedding=None,
+                vehicle_dino_embedding=dino_embedding if frame in (0, 2) else None,
+            )
+            for frame in range(6)
+        ]
+        _, _, metadata, _, diagnostics = verify_tracklets_against_profile_registry({1: track}, 10)
+        self.assertEqual(metadata[1]["identity_status"], "provisional")
+        self.assertEqual(diagnostics["decisions"][0]["decision"], "provisional")
+
+    def test_vehicle_dino_embeddings_do_not_verify_a_person(self) -> None:
+        dino_embedding = descriptor(9)
+        track = [
+            observation(
+                frame, 20 + frame, class_id=0, class_name="person", embedding=None,
+                vehicle_dino_embedding=dino_embedding if frame in (0, 5) else None,
+            )
+            for frame in range(6)
+        ]
+        _, _, metadata, _, diagnostics = verify_tracklets_against_profile_registry({1: track}, 10)
         self.assertEqual(metadata[1]["identity_status"], "provisional")
         self.assertEqual(diagnostics["decisions"][0]["decision"], "provisional")
 
