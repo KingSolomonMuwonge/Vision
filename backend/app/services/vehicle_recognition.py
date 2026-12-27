@@ -92,6 +92,8 @@ class VehicleDINORecognizer:
         self._models: list[str] = []
         self._error: str | None = None
         self._inferences = 0
+        self._inference_failures = 0
+        self._last_inference_error: str | None = None
 
     def _load(self) -> bool:
         if self._session is not None:
@@ -189,6 +191,8 @@ class VehicleDINORecognizer:
                 "model_name": "VehicleDINO INT8",
             }
         except Exception as error:
+            self._inference_failures += 1
+            self._last_inference_error = str(error)[:500]
             logger.warning("VehicleDINO inference failed for one crop; using existing features: %s", error)
             return empty
 
@@ -197,6 +201,8 @@ class VehicleDINORecognizer:
             "name": "VehicleDINO INT8",
             "status": "loaded" if self._session is not None else ("unavailable" if self._error else "not_loaded"),
             "inferences": self._inferences,
+            "inference_failures": self._inference_failures,
+            "last_inference_error": self._last_inference_error,
             "error": self._error,
             "cache_directory": str(MODEL_DIR),
             "plate_ocr_enabled": False,
