@@ -12,7 +12,8 @@ class ReIdFeatureTests(unittest.TestCase):
     def test_person_reid_uses_official_osnet_0286_weights(self) -> None:
         person = _MODEL_SPECS["person"]
         self.assertIn("person-reidentification-retail-0286", person["url"])
-        self.assertEqual(person["checksum_algorithm"], "sha256")
+        self.assertEqual(person["checksum_algorithm"], "sha384")
+        self.assertEqual(len(person["checksum"]), 96)
         self.assertEqual(person["size"], 6147141)
         self.assertEqual(person["width"], 128)
         self.assertEqual(person["height"], 256)

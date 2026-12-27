@@ -36,8 +36,8 @@ _MODEL_SPECS = {
     },
     "person": {
         "url": "https://storage.openvinotoolkit.org/repositories/open_model_zoo/2023.0/models_bin/1/person-reidentification-retail-0286/person-reidentification-retail-0270.onnx",
-        "checksum": "d6f60731c58b9d9493ac8bc2e8e27ad26b6666133cd8cd2ed8af35e574e16a83",
-        "checksum_algorithm": "sha256",
+        "checksum": "d6f60731c58b9d9493ac8bc2e8e27ad26b6666133cd8cd2ed8af35e574e16a83def51938927c0e721ef053285c06db12",
+        "checksum_algorithm": "sha384",
         "size": 6147141,
         "filename": "person_reid_osnet_0286.onnx",
         "width": 128,
