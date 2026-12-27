@@ -35,10 +35,11 @@ _MODEL_SPECS = {
         "embedding_dimensions": 512,
     },
     "person": {
-        "url": "https://storage.openvinotoolkit.org/repositories/open_model_zoo/2023.0/models_bin/1/person-reidentification-retail-0287/person-reidentification-retail-0267.onnx",
-        "sha384": "c650c97722d597efd65fe041d67e17658d776c45d56736b817264ec544d8a9b5a5e8cdc1a0920cc2aada61151c1a9191",
-        "size": 3571437,
-        "filename": "person_reid_osnet.onnx",
+        "url": "https://storage.openvinotoolkit.org/repositories/open_model_zoo/2023.0/models_bin/1/person-reidentification-retail-0286/person-reidentification-retail-0270.onnx",
+        "checksum": "d6f60731c58b9d9493ac8bc2e8e27ad26b6666133cd8cd2ed8af35e574e16a83",
+        "checksum_algorithm": "sha256",
+        "size": 6147141,
+        "filename": "person_reid_osnet_0286.onnx",
         "width": 128,
         "height": 256,
         "minimum_side": 20,
@@ -48,8 +49,8 @@ _MODEL_SPECS = {
 MODEL_THREADS = max(1, int(os.getenv("VISION_REID_THREADS", "1")))
 
 
-def _sha384(path: Path) -> str:
-    digest = hashlib.sha384()
+def _file_digest(path: Path, algorithm: str) -> str:
+    digest = hashlib.new(algorithm)
     with path.open("rb") as file:
         for block in iter(lambda: file.read(1024 * 1024), b""):
             digest.update(block)
@@ -63,7 +64,12 @@ def _ensure_model(model_name: str) -> Path:
     destination = model_dir / spec["filename"]
     if destination.is_file():
         try:
-            if destination.stat().st_size == spec["size"] and _sha384(destination) == spec["sha384"]:
+            algorithm = str(spec.get("checksum_algorithm", "sha384"))
+            expected_digest = str(spec.get("checksum", spec.get("sha384", "")))
+            if (
+                destination.stat().st_size == spec["size"]
+                and _file_digest(destination, algorithm) == expected_digest
+            ):
                 return destination
         except OSError:
             pass
@@ -85,9 +91,13 @@ def _ensure_model(model_name: str) -> Path:
                 f"{model_name} ReID model size mismatch: expected {spec['size']} bytes, "
                 f"received {temporary.stat().st_size}."
             )
-        actual = _sha384(temporary)
-        if actual != spec["sha384"]:
-            raise RuntimeError(f"{model_name} ReID model failed SHA-384 verification.")
+        algorithm = str(spec.get("checksum_algorithm", "sha384"))
+        expected_digest = str(spec.get("checksum", spec.get("sha384", "")))
+        actual = _file_digest(temporary, algorithm)
+        if actual != expected_digest:
+            raise RuntimeError(
+                f"{model_name} ReID model failed {algorithm.upper()} verification."
+            )
         temporary.replace(destination)
         return destination
     except Exception:
@@ -243,10 +253,24 @@ class ReIdFeatureExtractor:
                 if finite_values.size else "unavailable"
             )
             norm = float(np.linalg.norm(finite_values)) if finite_values.size else float("nan")
+            input_finite = np.isfinite(tensor)
+            input_finite_values = tensor[input_finite]
+            input_range = (
+                f"[{float(input_finite_values.min()):.6g}, {float(input_finite_values.max()):.6g}]"
+                if input_finite_values.size else "unavailable"
+            )
+            nan_count = int(np.isnan(numeric).sum())
+            positive_inf_count = int(np.isposinf(numeric).sum())
+            negative_inf_count = int(np.isneginf(numeric).sum())
             diagnostics = (
                 f"shape={tuple(output.shape)}, dtype={output.dtype}, size={numeric.size}, "
-                f"finite={int(finite_mask.sum())}/{numeric.size}, range={value_range}, "
-                f"finite_l2={norm:.6g}"
+                f"finite={int(finite_mask.sum())}/{numeric.size}, nan={nan_count}, "
+                f"+inf={positive_inf_count}, -inf={negative_inf_count}, "
+                f"range={value_range}, finite_l2={norm:.6g}; "
+                f"input_shape={tensor.shape}, input_dtype={tensor.dtype}, "
+                f"input_finite={int(input_finite.sum())}/{tensor.size}, "
+                f"input_range={input_range}, input_mean={float(input_finite_values.mean()):.6g}, "
+                f"input_std={float(input_finite_values.std()):.6g}"
             )
             if numeric.shape != expected_shape:
                 raise RuntimeError(
@@ -292,7 +316,12 @@ class ReIdFeatureExtractor:
             "loaded_models": sorted(self._sessions),
             "unavailable_models": dict(self._failures),
             "model_descriptors": {
-                name: "Open Model Zoo OSNet appearance embedding" for name in self._sessions
+                name: (
+                    "Open Model Zoo person-reidentification-retail-0286 OSNet embedding"
+                    if name == "person" else
+                    "Open Model Zoo vehicle-reid-0001 appearance embedding"
+                )
+                for name in self._sessions
             },
             "inference_stats": {
                 name: {
