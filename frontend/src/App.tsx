@@ -123,8 +123,8 @@ export default function App() {
     setObjectSearchError('')
   }
 
-  const searchForObject = async () => {
-    if (!analysis || !referenceImage || !['completed', 'partial'].includes(analysis.status) || objectSearchLoading) return
+  const searchTargetInJob = async (jobId: string) => {
+    if (!referenceImage || objectSearchLoading) return
     setObjectSearchLoading(true)
     setObjectSearchError('')
     setObjectSearchResults([])
@@ -132,25 +132,24 @@ export default function App() {
       const body = new FormData()
       body.append('target_image', referenceImage)
       body.append('object_type', objectType)
-      const response = await fetch(API_BASE + '/api/v1/videos/jobs/' + encodeURIComponent(analysis.id) + '/object-search', {
-        method: 'POST',
-        body
-      })
+      const response = await fetch(API_BASE + '/api/v1/videos/jobs/' + encodeURIComponent(jobId) + '/object-search', { method: 'POST', body })
       const payload = await response.json().catch(() => ({}))
-      if (!response.ok) throw new Error(payload.detail || 'Vision could not search for that object in this video.')
+      if (!response.ok) throw new Error(payload.detail || 'Vision could not search for that target in this video.')
       const matches = Array.isArray(payload.results) ? payload.results as ObjectSearchResult[] : []
       const topMatches = matches.slice().sort((a, b) => b.similarity_score - a.similarity_score).slice(0, 5)
       setObjectSearchResults(topMatches)
-      if (topMatches.length) {
-        setSelectedIdentityTrackingId(topMatches[0].tracking_id)
-        setProfilesExpanded(true)
-      }
-      if (!matches.length) setObjectSearchError('No appearance candidates could be generated for this object type in the analysed video.')
+      if (topMatches.length) { setSelectedIdentityTrackingId(topMatches[0].tracking_id); setProfilesExpanded(true) }
+      if (!matches.length) setObjectSearchError('No appearance candidates could be generated for this target in the analysed video.')
     } catch (error) {
-      setObjectSearchError(error instanceof Error ? error.message : 'Object search failed.')
+      setObjectSearchError(error instanceof Error ? error.message : 'Targeted appearance search failed.')
     } finally {
       setObjectSearchLoading(false)
     }
+  }
+
+  const searchForObject = async () => {
+    if (!analysis || !['completed', 'partial'].includes(analysis.status)) return
+    await searchTargetInJob(analysis.id)
   }
 
   const chooseFile = (picked?: File) => {
@@ -352,6 +351,11 @@ export default function App() {
       setAnalysis(created)
       const runId = ++pollRunRef.current
       await pollAnalysis(created.id, runId)
+      if (referenceImage) {
+        const statusResponse = await fetch(API_BASE + '/api/v1/videos/jobs/' + encodeURIComponent(created.id))
+        const finalJob = statusResponse.ok ? await statusResponse.json() as AnalysisJob : null
+        if (finalJob && ['completed', 'partial'].includes(finalJob.status)) await searchTargetInJob(created.id)
+      }
     } catch (error) {
       if (uploadId) {
         fetch(API_BASE + '/api/v1/videos/uploads/' + uploadId, { method: 'DELETE' }).catch(() => undefined)
@@ -399,9 +403,21 @@ export default function App() {
 
         <div className="notice"><div className="notice-icon"><Activity size={17}/></div><div><strong>Ready to analyse your video</strong><span>Vision finds visible objects, follows their movement and creates profiles you can review or search.</span></div><button aria-label="Dismiss notice"><X size={16}/></button></div>
 
+        <section className="panel object-search-panel target-first-panel">
+          <div className="panel-heading"><div><div className="section-kicker">01 / SEARCH TARGET</div><h2>What are you looking for?</h2></div><span className="sample-label">DEFINE TARGET FIRST</span></div>
+          <p className="object-search-intro">Choose a clear reference image and tell Vision whether you are looking for a person or a vehicle. Upload the footage after defining your target.</p>
+          <div className="object-search-controls">
+            <input ref={referenceImageInputRef} type="file" accept="image/jpeg,image/png,image/webp" hidden onChange={event => chooseReferenceImage(event.target.files?.[0])}/>
+            <button type="button" className="reference-image-picker" onClick={() => referenceImageInputRef.current?.click()}><UploadCloud size={18}/><span><strong>{referenceImage ? referenceImage.name : 'Upload target reference image'}</strong><small>{referenceImage ? formatSize(referenceImage.size) + ' · Target selected' : 'JPG, PNG or WEBP · max 15 MB'}</small></span><ArrowUpRight size={15}/></button>
+            <label className="object-type-select"><span>TARGET TYPE</span><select value={objectType} onChange={event => { setObjectType(event.target.value as 'person' | 'vehicle'); setObjectSearchResults([]); setObjectSearchError('') }}><option value="person">Person</option><option value="vehicle">Vehicle (car, bus or truck)</option></select></label>
+          </div>
+          {referenceImage && <div className="ready-hint"><CheckCircle2 size={15}/> Target reference is ready. Next, upload the footage you want Vision to search.</div>}
+          <div className="object-search-note">Use a clear image showing the target prominently. Vision compares detected candidates against this reference. Visual similarity is not proof of identity.</div>
+        </section>
+
         <div className="workspace-grid">
           <section className="panel upload-panel">
-            <div className="panel-heading"><div><div className="section-kicker">01 / SOURCE FOOTAGE</div><h2>Upload video</h2></div><span className="format-pill">MP4 · MOV · AVI · WEBM</span></div>
+            <div className="panel-heading"><div><div className="section-kicker">02 / SOURCE FOOTAGE</div><h2>Upload footage to search</h2></div><span className="format-pill">MP4 · MOV · AVI · WEBM</span></div>
             {!file ? <div className={`dropzone ${dragging ? 'dragging' : ''}`} onDragOver={e=>{e.preventDefault();setDragging(true)}} onDragLeave={()=>setDragging(false)} onDrop={e=>{e.preventDefault();setDragging(false);chooseFile(e.dataTransfer.files[0])}} onClick={()=>inputRef.current?.click()} role="button" tabIndex={0} onKeyDown={e=>e.key==='Enter'&&inputRef.current?.click()}>
               <input ref={inputRef} type="file" accept="video/*,.mp4,.mov,.avi,.webm" hidden onChange={e=>chooseFile(e.target.files?.[0])}/>
               <div className="upload-icon"><UploadCloud size={25}/></div><h3>Drop your video here</h3><p>or <span>browse files</span> from your computer</p><small>Maximum file size: 50 MB</small>
@@ -411,10 +427,10 @@ export default function App() {
           </section>
 
           <section className="panel analysis-panel">
-            <div className="panel-heading"><div><div className="section-kicker">02 / PROCESSING</div><h2>Object detection</h2></div><div className="status-tag"><span className={phase==='complete'?'green-dot':''}/>{analysis?.status === 'failed' ? 'FAILED' : analysis?.status === 'partial' ? 'PARTIAL' : phase==='processing'?'PROCESSING':phase==='complete'?'COMPLETE':phase==='ready'?'READY':'STANDBY'}</div></div>
-            <div className="analysis-intro"><div className="scan-illustration"><Scan size={35}/><span/></div><div><strong>Video analysis</strong><p>Find objects, follow their movement and review what appears in your footage.</p></div></div>
-            {phase==='processing' || phase==='complete' ? <div className="progress-wrap"><div className="progress-copy"><span>{phase==='complete'?'Object detection complete':apiMessage || 'Analysing your video...'}</span><strong>{progress}%</strong></div><div className="progress-track"><i style={{width:`${progress}%`}}/></div><small>{analysis?.processed_frames ? analysis.processed_frames.toLocaleString() + ' frames analysed' : 'Preparing your video...'}</small></div> : <div className="ready-hint"><Clock3 size={15}/><span>{activeJobId?'A saved job is available. Resume its status without uploading again.':file?'Video is ready. Start object detection when you are ready.':'Upload a video to start object detection.'}</span></div>}
-            <button className="analyze-button" disabled={(!file && !activeJobId) || phase==='processing'} onClick={analyze}><Play size={16} fill="currentColor"/>{phase==='complete'?'Run detection again':'Start object detection'}<ArrowUpRight size={16}/></button>
+            <div className="panel-heading"><div><div className="section-kicker">03 / TARGETED SEARCH</div><h2>Find your target</h2></div><div className="status-tag"><span className={phase==='complete'?'green-dot':''}/>{analysis?.status === 'failed' ? 'FAILED' : analysis?.status === 'partial' ? 'PARTIAL' : phase==='processing'?'PROCESSING':phase==='complete'?'COMPLETE':phase==='ready'?'READY':'STANDBY'}</div></div>
+            <div className="analysis-intro"><div className="scan-illustration"><Scan size={35}/><span/></div><div><strong>Video analysis</strong><p>Detect and track candidates, then compare their appearances against your selected target.</p></div></div>
+            {phase==='processing' || phase==='complete' ? <div className="progress-wrap"><div className="progress-copy"><span>{phase==='complete'?'Object detection complete':apiMessage || 'Analysing your video...'}</span><strong>{progress}%</strong></div><div className="progress-track"><i style={{width:`${progress}%`}}/></div><small>{analysis?.processed_frames ? analysis.processed_frames.toLocaleString() + ' frames analysed' : 'Preparing your video...'}</small></div> : <div className="ready-hint"><Clock3 size={15}/><span>{activeJobId?'A saved job is available. Resume its status without uploading again.':file?'Video is ready. Start the targeted appearance search when you are ready.':'Choose a target reference, then upload footage to begin the search.'}</span></div>}
+            <button className="analyze-button" disabled={!referenceImage || (!file && !activeJobId) || phase==='processing'} onClick={analyze}><Play size={16} fill="currentColor"/>{phase==='complete'?'Run targeted search again':'Start targeted search'}<ArrowUpRight size={16}/></button>
             {apiError && <div className="completion-note error-note"><AlertTriangle size={16}/> {apiError}</div>}{phase==='complete' && <div className="completion-note"><CheckCircle2 size={16}/> {apiMessage || 'Video uploaded and analysis job created.'}</div>}
           </section>
         </div>
