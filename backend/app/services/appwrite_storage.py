@@ -19,6 +19,7 @@ DATABASE_ID = os.getenv("APPWRITE_DATABASE_ID", "").strip()
 BUCKET_ID = os.getenv("APPWRITE_BUCKET_ID", "").strip()
 TABLE_ID = os.getenv("APPWRITE_MEDIA_TABLE_ID", "media_assets").strip()
 MAX_FILE_BYTES = int(os.getenv("APPWRITE_MAX_FILE_BYTES", "50000000"))
+MAX_UPLOAD_CHUNK_BYTES = 5 * 1024 * 1024
 REMOTE_PREFIX = "appwrite://"
 
 
@@ -26,36 +27,93 @@ def is_configured() -> bool:
     return all((ENDPOINT, PROJECT_ID, API_KEY, DATABASE_ID, BUCKET_ID, TABLE_ID))
 
 
-def _services():
+def _client() -> Client:
     if not is_configured():
         raise RuntimeError("Appwrite storage is not configured.")
-    client = Client().set_endpoint(ENDPOINT).set_project(PROJECT_ID).set_key(API_KEY)
+    return Client().set_endpoint(ENDPOINT).set_project(PROJECT_ID).set_key(API_KEY)
+
+
+def _services():
+    client = _client()
     return Storage(client), TablesDB(client)
 
 
-def upload_video(path: Path, *, video_id: str, filename: str, content_type: str, size_bytes: int, created_at: str) -> str:
-    """Upload a complete video and its metadata; return the Appwrite file ID."""
-    if size_bytes <= 0 or size_bytes > MAX_FILE_BYTES:
-        raise ValueError(f"Appwrite accepts video files up to {MAX_FILE_BYTES // 1_000_000} MB.")
+def record_video_metadata(
+    file_id: str,
+    *,
+    video_id: str,
+    filename: str,
+    content_type: str,
+    size_bytes: int,
+    created_at: str,
+) -> None:
+    """Create an idempotent Appwrite media row for an already-uploaded file."""
     storage, tables = _services()
-    file_id = ID.unique()
-    uploaded = False
+    remote_file = storage.get_file(bucket_id=BUCKET_ID, file_id=file_id)
+    if int(remote_file.sizeoriginal) != int(size_bytes):
+        raise RuntimeError("Appwrite video size does not match the upload session.")
+    if int(remote_file.chunksuploaded) != int(remote_file.chunkstotal):
+        raise RuntimeError("Appwrite has not received every video chunk.")
+
+    data = {
+        "file_id": file_id,
+        "file_name": filename[:255],
+        "content_type": (content_type or "application/octet-stream")[:128],
+        "size_bytes": int(size_bytes),
+        "asset_type": "video",
+        "video_id": video_id,
+        "created_at": created_at,
+    }
     try:
-        storage.create_file(bucket_id=BUCKET_ID, file_id=file_id, file=InputFile.from_path(str(path)))
-        uploaded = True
         tables.create_row(
             database_id=DATABASE_ID,
             table_id=TABLE_ID,
-            row_id=ID.unique(),
-            data={
-                "file_id": file_id,
-                "file_name": filename[:255],
-                "content_type": (content_type or "application/octet-stream")[:128],
-                "size_bytes": int(size_bytes),
-                "asset_type": "video",
-                "video_id": video_id,
-                "created_at": created_at,
-            },
+            row_id=video_id,
+            data=data,
+        )
+    except Exception as create_error:
+        # A retry after a successful Appwrite write must not create duplicate rows.
+        try:
+            existing = tables.get_row(
+                database_id=DATABASE_ID,
+                table_id=TABLE_ID,
+                row_id=video_id,
+            )
+        except Exception:
+            raise create_error
+        if (existing.data or {}).get("file_id") != file_id:
+            raise create_error
+
+
+def upload_video(
+    path: Path,
+    *,
+    video_id: str,
+    filename: str,
+    content_type: str,
+    size_bytes: int,
+    created_at: str,
+) -> str:
+    """Upload a complete video and its metadata; return the Appwrite file ID."""
+    if size_bytes <= 0 or size_bytes > MAX_FILE_BYTES:
+        raise ValueError(f"Appwrite accepts video files up to {MAX_FILE_BYTES // 1_000_000} MB.")
+    storage, _ = _services()
+    file_id = ID.unique()
+    uploaded = False
+    try:
+        storage.create_file(
+            bucket_id=BUCKET_ID,
+            file_id=file_id,
+            file=InputFile.from_path(str(path)),
+        )
+        uploaded = True
+        record_video_metadata(
+            file_id,
+            video_id=video_id,
+            filename=filename,
+            content_type=content_type,
+            size_bytes=size_bytes,
+            created_at=created_at,
         )
         return file_id
     except Exception:
@@ -65,6 +123,59 @@ def upload_video(path: Path, *, video_id: str, filename: str, content_type: str,
             except Exception:
                 pass
         raise
+
+
+def upload_video_chunk(
+    file_id: str,
+    chunk: bytes,
+    *,
+    filename: str,
+    content_type: str,
+    start: int,
+    total_size: int,
+) -> dict:
+    """Forward one in-memory browser chunk directly to Appwrite Storage."""
+    if not chunk or len(chunk) > MAX_UPLOAD_CHUNK_BYTES:
+        raise ValueError("Upload chunk must contain between 1 byte and 5 MB.")
+    end = start + len(chunk) - 1
+    if start < 0 or end >= total_size:
+        raise ValueError("Upload chunk range is outside the declared video size.")
+
+    client = _client()
+    return client.call(
+        "post",
+        f"/storage/buckets/{BUCKET_ID}/files",
+        {
+            "X-Appwrite-Project": PROJECT_ID,
+            "content-type": "multipart/form-data",
+            "accept": "application/json",
+            "content-range": f"bytes {start}-{end}/{total_size}",
+            "x-appwrite-id": file_id,
+        },
+        {
+            "fileId": file_id,
+            "file": InputFile.from_bytes(chunk, filename, content_type),
+        },
+    )
+
+
+def is_video_chunk_uploaded(file_id: str, chunk_index: int) -> bool:
+    """Check Appwrite progress after a client/network retry."""
+    try:
+        storage, _ = _services()
+        remote_file = storage.get_file(bucket_id=BUCKET_ID, file_id=file_id)
+        return int(remote_file.chunksuploaded) > int(chunk_index)
+    except Exception:
+        return False
+
+
+def delete_video_upload(file_id: str) -> None:
+    """Best-effort removal of an incomplete Appwrite upload."""
+    try:
+        storage, _ = _services()
+        storage.delete_file(bucket_id=BUCKET_ID, file_id=file_id)
+    except Exception:
+        pass
 
 
 def download_video(file_id: str) -> bytes:
