@@ -4,10 +4,12 @@ on:
   push:
     paths:
       - "backend/**"
+      - "frontend/**"
       - ".github/workflows/backend-tests.yml"
   pull_request:
     paths:
       - "backend/**"
+      - "frontend/**"
       - ".github/workflows/backend-tests.yml"
 
 jobs:
@@ -28,3 +30,19 @@ jobs:
       - name: Run backend unit tests
         run: python -m unittest discover -s tests -v
         working-directory: backend
+
+  frontend-build:
+    runs-on: ubuntu-latest
+    steps:
+      - name: Check out repository
+        uses: actions/checkout@v4
+      - name: Set up Node.js
+        uses: actions/setup-node@v4
+        with:
+          node-version: "22"
+      - name: Install frontend dependencies
+        run: npm install
+        working-directory: frontend
+      - name: Build frontend and check TypeScript
+        run: npm run build
+        working-directory: frontend

@@ -680,6 +680,76 @@ async def request_analysis(video_id: str) -> AnalysisJobRead:
     return _read_analysis_job(job_id)
 
 
+@router.post(
+    "/{video_id}/target-analysis",
+    response_model=AnalysisJobRead,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def request_target_analysis(
+    video_id: str,
+    target_image: UploadFile = File(...),
+    object_type: str = Form("person"),
+) -> AnalysisJobRead:
+    """Queue video analysis with a reference image available to the worker from frame one."""
+    selected_type = object_type.strip().casefold()
+    if selected_type not in {"person", "vehicle"}:
+        raise HTTPException(status_code=422, detail="Choose either Person or Vehicle.")
+    if target_image.content_type and not target_image.content_type.startswith("image/"):
+        raise HTTPException(status_code=415, detail="Upload a reference image, not a video or document.")
+    image_bytes = await target_image.read(MAX_OBJECT_REFERENCE_IMAGE_BYTES + 1)
+    await target_image.close()
+    if not image_bytes:
+        raise HTTPException(status_code=400, detail="The reference image is empty.")
+    if len(image_bytes) > MAX_OBJECT_REFERENCE_IMAGE_BYTES:
+        raise HTTPException(status_code=413, detail="The reference image must be 15 MB or smaller.")
+    decoded = cv2.imdecode(np.frombuffer(image_bytes, dtype=np.uint8), cv2.IMREAD_COLOR)
+    if decoded is None or decoded.size == 0:
+        raise HTTPException(status_code=415, detail="The reference file is not a supported image. Use JPG, PNG or WEBP.")
+    height, width = decoded.shape[:2]
+    if min(height, width) < 20 or max(height, width) > 8192:
+        raise HTTPException(status_code=422, detail="The reference image dimensions are not suitable. Use a clear image at least 20 pixels wide and high.")
+    if not worker_is_running():
+        raise HTTPException(status_code=503, detail="The analysis worker is starting. Please retry shortly.")
+    if count_active_analysis_jobs() >= MAX_ACTIVE_ANALYSIS_JOBS:
+        raise HTTPException(status_code=429, detail="Vision is at its analysis capacity. Try again when a current job finishes.", headers={"Retry-After": "30"})
+    job_id = str(uuid4())
+    reference_dir = DATA_DIR / "analysis" / "target-references"
+    reference_dir.mkdir(parents=True, exist_ok=True)
+    reference_path = reference_dir / (job_id + ".jpg")
+    if not cv2.imwrite(str(reference_path), decoded):
+        raise HTTPException(status_code=500, detail="Vision could not save the target reference for analysis.")
+    try:
+        with get_connection() as connection:
+            video = connection.execute("SELECT id FROM videos WHERE id = ?", (video_id,)).fetchone()
+            if video is None:
+                raise HTTPException(status_code=404, detail="Video not found")
+            created_at = _utc_now().isoformat()
+            message = "Target reference saved. Target-guided video analysis is queued."
+            target_config = {"target_search": {"object_type": selected_type, "reference_path": str(reference_path)}}
+            connection.execute(
+                """INSERT INTO analysis_jobs
+                   (id, video_id, status, created_at, progress, message, summary_json)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (job_id, video_id, "queued", created_at, 0.0, message, json.dumps(target_config)),
+            )
+        if not await enqueue_analysis_job(job_id):
+            with get_connection() as connection:
+                connection.execute(
+                    """UPDATE analysis_jobs SET status = 'failed',
+                       message = 'The analysis queue is unavailable. Please retry.',
+                       error = 'Could not enqueue the target-guided analysis job.', completed_at = ?
+                       WHERE id = ?""",
+                    (_utc_now().isoformat(), job_id),
+                )
+            reference_path.unlink(missing_ok=True)
+            raise HTTPException(status_code=503, detail="The analysis queue is full. Please retry shortly.")
+    except Exception:
+        if reference_path.exists():
+            reference_path.unlink(missing_ok=True)
+        raise
+    return _read_analysis_job(job_id)
+
+
 @router.get("/jobs/latest", response_model=AnalysisJobRead)
 async def get_latest_analysis_job() -> AnalysisJobRead:
     """Restore the most recently created analysis after a browser refresh."""
@@ -1302,9 +1372,22 @@ def _search_object_in_analysis(job_id: str, image_bytes: bytes, object_type: str
             "message": "No confirmed profiles of that object type were found in this video.",
         }
 
-    samples_per_track = max(1, min(8, OBJECT_SEARCH_MAX_SAMPLES // len(track_ids)))
+    # Bound inference cost and spread samples across the full duration of each
+    # candidate track. If there are more tracks than the budget, choose tracks
+    # evenly across the ordered candidate set rather than exceeding the cap.
+    if len(track_ids) > OBJECT_SEARCH_MAX_SAMPLES:
+        track_indices = np.linspace(
+            0, len(track_ids) - 1, OBJECT_SEARCH_MAX_SAMPLES, dtype=int
+        )
+        selected_track_ids = [track_ids[int(index)] for index in sorted(set(track_indices.tolist()))]
+    else:
+        selected_track_ids = track_ids
+
+    samples_per_track = max(
+        1, min(12, OBJECT_SEARCH_MAX_SAMPLES // max(1, len(selected_track_ids)))
+    )
     samples = []
-    for tracking_id in track_ids:
+    for tracking_id in selected_track_ids:
         track_rows = grouped_rows[tracking_id]
         if len(track_rows) <= samples_per_track:
             selected_rows = track_rows
@@ -1352,8 +1435,15 @@ def _search_object_in_analysis(job_id: str, image_bytes: bytes, object_type: str
             tracking_id = int(detection["tracking_id"])
             candidate = candidate_scores.setdefault(
                 tracking_id,
-                {"similarity_score": -1.0, "best_timestamp_seconds": 0.0, "best_frame_number": 0, "sample_count": 0},
+                {
+                    "scores": [],
+                    "similarity_score": -1.0,
+                    "best_timestamp_seconds": 0.0,
+                    "best_frame_number": 0,
+                    "sample_count": 0,
+                },
             )
+            candidate["scores"].append(score)
             candidate["sample_count"] += 1
             if score > candidate["similarity_score"]:
                 candidate["similarity_score"] = score
@@ -1369,13 +1459,19 @@ def _search_object_in_analysis(job_id: str, image_bytes: bytes, object_type: str
         profile = profile_by_id.get(tracking_id)
         if profile is None:
             continue
+        # A single lucky frame should not dominate the ranking. Use the mean
+        # of the strongest three observations (or all available observations
+        # for short tracks), while retaining the best frame for the snapshot.
+        strongest_scores = sorted(candidate["scores"], reverse=True)[:3]
+        consistent_score = float(np.mean(strongest_scores)) if strongest_scores else -1.0
         results.append({
             "tracking_id": tracking_id,
             "object_id": profile.get("object_id") or f"OBJ-{tracking_id:04d}",
             "class_name": profile.get("class_name", "object"),
             "class_tracking_id": profile.get("class_tracking_id"),
             "identity_status": profile.get("identity_status", "provisional"),
-            "similarity_score": round(float(candidate["similarity_score"]), 4),
+            "similarity_score": round(consistent_score, 4),
+            "best_frame_score": round(float(candidate["similarity_score"]), 4),
             "best_timestamp_seconds": candidate["best_timestamp_seconds"],
             "best_frame_number": candidate["best_frame_number"],
             "sample_count": candidate["sample_count"],
@@ -1389,7 +1485,7 @@ def _search_object_in_analysis(job_id: str, image_bytes: bytes, object_type: str
         "candidate_count": len(results),
         "results": results[:20],
         "human_review_required": True,
-        "message": "Candidates are ranked by visual-appearance similarity. Scores are not calibrated probabilities or proof of identity.",
+        "message": "Candidates are ranked using similarity across multiple sampled appearances. Scores are not calibrated probabilities or proof of identity.",
         "samples_checked": len(samples),
     }
 

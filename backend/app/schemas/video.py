@@ -62,6 +62,7 @@ class AnalysisSummary(BaseModel):
     model: str = "YOLOX-Nano (COCO)"
     sampling_interval_seconds: float = 0.25
     warning: str | None = None
+    target_search: dict | None = None
 
 
 class ObjectPathPoint(BaseModel):

@@ -1,6 +1,7 @@
 """SQLite persistence, schema migrations and recovery for Vision."""
 from __future__ import annotations
 
+import json
 import os
 import sqlite3
 from contextlib import contextmanager
@@ -135,13 +136,34 @@ def recover_interrupted_jobs() -> list[str]:
 
     with get_connection() as connection:
         interrupted = connection.execute(
-            """SELECT id, preview_path, annotated_video_path FROM analysis_jobs
+            """SELECT id, preview_path, annotated_video_path, summary_json
+               FROM analysis_jobs
                WHERE status IN ('queued', 'processing')"""
         ).fetchall()
 
         job_ids = [row["id"] for row in interrupted]
         preview_paths = [row["preview_path"] for row in interrupted if row["preview_path"]]
         annotated_video_paths = [row["annotated_video_path"] for row in interrupted if row["annotated_video_path"]]
+        recoverable_target_configs: list[tuple[str, str]] = []
+        target_reference_root = (DATA_DIR / "analysis" / "target-references").resolve()
+        for row in interrupted:
+            try:
+                saved_summary = json.loads(row["summary_json"] or "{}")
+                target_config = saved_summary.get("target_search")
+                reference_path = Path(str(target_config.get("reference_path", ""))).resolve()
+                if (
+                    isinstance(target_config, dict)
+                    and reference_path.is_file()
+                    and target_reference_root in reference_path.parents
+                ):
+                    recoverable_target_configs.append((
+                        json.dumps({"target_search": target_config}),
+                        str(row["id"]),
+                    ))
+            except (AttributeError, TypeError, ValueError, OSError):
+                # A malformed or stale target config must not prevent recovery
+                # of the underlying video-analysis queue.
+                continue
 
         if job_ids:
             connection.executemany(
@@ -166,6 +188,11 @@ def recover_interrupted_jobs() -> list[str]:
                        message = 'Analysis requeued after an API restart.'
                    WHERE status IN ('queued', 'processing')"""
             )
+            if recoverable_target_configs:
+                connection.executemany(
+                    "UPDATE analysis_jobs SET summary_json = ? WHERE id = ?",
+                    recoverable_target_configs,
+                )
 
         connection.execute(
             """UPDATE analysis_jobs
