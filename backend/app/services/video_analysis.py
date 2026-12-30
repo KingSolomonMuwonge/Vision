@@ -108,6 +108,11 @@ def _target_allowed_classes(target_type: str | None) -> set[str]:
     return set()
 
 
+def _minimum_profile_observations(target_guided: bool) -> int:
+    """Keep single-frame target appearances while preserving normal behaviour-mode rules."""
+    return 1 if target_guided else MIN_TRACK_OBSERVATIONS
+
+
 def _rank_target_search_results(
     target_candidate_scores: dict[int, dict],
     identity_profiles: list[dict],
@@ -532,8 +537,8 @@ def _run_job_with_video(
         # Appearance Search should retain even a single clear target sighting.
         # Such a one-frame profile remains provisional and requires human review;
         # Behaviour Analysis keeps the normal multi-observation confirmation rule.
-        minimum_profile_observations = (
-            1 if target_reference_vector is not None else MIN_TRACK_OBSERVATIONS
+        minimum_profile_observations = _minimum_profile_observations(
+            target_reference_vector is not None
         )
 
         # Only confirmed tracklets are eligible for cross-fragment identity
