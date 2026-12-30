@@ -1302,9 +1302,22 @@ def _search_object_in_analysis(job_id: str, image_bytes: bytes, object_type: str
             "message": "No confirmed profiles of that object type were found in this video.",
         }
 
-    samples_per_track = max(1, min(8, OBJECT_SEARCH_MAX_SAMPLES // len(track_ids)))
+    # Bound inference cost and spread samples across the full duration of each
+    # candidate track. If there are more tracks than the budget, choose tracks
+    # evenly across the ordered candidate set rather than exceeding the cap.
+    if len(track_ids) > OBJECT_SEARCH_MAX_SAMPLES:
+        track_indices = np.linspace(
+            0, len(track_ids) - 1, OBJECT_SEARCH_MAX_SAMPLES, dtype=int
+        )
+        selected_track_ids = [track_ids[int(index)] for index in sorted(set(track_indices.tolist()))]
+    else:
+        selected_track_ids = track_ids
+
+    samples_per_track = max(
+        1, min(12, OBJECT_SEARCH_MAX_SAMPLES // max(1, len(selected_track_ids)))
+    )
     samples = []
-    for tracking_id in track_ids:
+    for tracking_id in selected_track_ids:
         track_rows = grouped_rows[tracking_id]
         if len(track_rows) <= samples_per_track:
             selected_rows = track_rows
@@ -1352,8 +1365,15 @@ def _search_object_in_analysis(job_id: str, image_bytes: bytes, object_type: str
             tracking_id = int(detection["tracking_id"])
             candidate = candidate_scores.setdefault(
                 tracking_id,
-                {"similarity_score": -1.0, "best_timestamp_seconds": 0.0, "best_frame_number": 0, "sample_count": 0},
+                {
+                    "scores": [],
+                    "similarity_score": -1.0,
+                    "best_timestamp_seconds": 0.0,
+                    "best_frame_number": 0,
+                    "sample_count": 0,
+                },
             )
+            candidate["scores"].append(score)
             candidate["sample_count"] += 1
             if score > candidate["similarity_score"]:
                 candidate["similarity_score"] = score
@@ -1369,13 +1389,19 @@ def _search_object_in_analysis(job_id: str, image_bytes: bytes, object_type: str
         profile = profile_by_id.get(tracking_id)
         if profile is None:
             continue
+        # A single lucky frame should not dominate the ranking. Use the mean
+        # of the strongest three observations (or all available observations
+        # for short tracks), while retaining the best frame for the snapshot.
+        strongest_scores = sorted(candidate["scores"], reverse=True)[:3]
+        consistent_score = float(np.mean(strongest_scores)) if strongest_scores else -1.0
         results.append({
             "tracking_id": tracking_id,
             "object_id": profile.get("object_id") or f"OBJ-{tracking_id:04d}",
             "class_name": profile.get("class_name", "object"),
             "class_tracking_id": profile.get("class_tracking_id"),
             "identity_status": profile.get("identity_status", "provisional"),
-            "similarity_score": round(float(candidate["similarity_score"]), 4),
+            "similarity_score": round(consistent_score, 4),
+            "best_frame_score": round(float(candidate["similarity_score"]), 4),
             "best_timestamp_seconds": candidate["best_timestamp_seconds"],
             "best_frame_number": candidate["best_frame_number"],
             "sample_count": candidate["sample_count"],
@@ -1389,7 +1415,7 @@ def _search_object_in_analysis(job_id: str, image_bytes: bytes, object_type: str
         "candidate_count": len(results),
         "results": results[:20],
         "human_review_required": True,
-        "message": "Candidates are ranked by visual-appearance similarity. Scores are not calibrated probabilities or proof of identity.",
+        "message": "Candidates are ranked using similarity across multiple sampled appearances. Scores are not calibrated probabilities or proof of identity.",
         "samples_checked": len(samples),
     }
 
