@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import json
 import tempfile
 import unittest
 from pathlib import Path
@@ -25,6 +26,15 @@ class DatabaseRecoveryTests(unittest.TestCase):
         preview = database.DATA_DIR / "analysis" / "processing-job" / "preview.jpg"
         preview.parent.mkdir(parents=True)
         preview.write_bytes(b"preview")
+        target_reference = database.DATA_DIR / "analysis" / "target-references" / "target-job.jpg"
+        target_reference.parent.mkdir(parents=True)
+        target_reference.write_bytes(b"reference-image")
+        target_config = {
+            "target_search": {
+                "object_type": "vehicle",
+                "reference_path": str(target_reference),
+            }
+        }
 
         with database.get_connection() as connection:
             connection.execute(
@@ -45,6 +55,13 @@ class DatabaseRecoveryTests(unittest.TestCase):
                     (job_id, job_status, preview_path),
                 )
             connection.execute(
+                """INSERT INTO analysis_jobs
+                   (id, video_id, status, created_at, progress, summary_json, message)
+                   VALUES ('target-job', 'video-1', 'processing',
+                           '2026-01-01T00:00:01+00:00', 35, ?, 'target search')""",
+                (json.dumps(target_config),),
+            )
+            connection.execute(
                 """INSERT INTO object_detections
                    (id, job_id, frame_number, timestamp_seconds, class_id, class_name,
                     confidence, x1, y1, x2, y2, frame_width, frame_height)
@@ -53,7 +70,7 @@ class DatabaseRecoveryTests(unittest.TestCase):
             )
 
         recovered = database.recover_interrupted_jobs()
-        self.assertEqual(set(recovered), {"processing-job", "queued-job"})
+        self.assertEqual(set(recovered), {"processing-job", "queued-job", "target-job"})
         self.assertFalse(preview.exists())
 
         with database.get_connection() as connection:
@@ -69,12 +86,17 @@ class DatabaseRecoveryTests(unittest.TestCase):
             detection_count = connection.execute(
                 "SELECT COUNT(*) AS count FROM object_detections"
             ).fetchone()["count"]
+            target_summary_json = connection.execute(
+                "SELECT summary_json FROM analysis_jobs WHERE id = 'target-job'"
+            ).fetchone()["summary_json"]
 
         self.assertEqual(statuses["processing-job"], "queued")
         self.assertEqual(statuses["queued-job"], "queued")
         self.assertEqual(statuses["legacy-job"], "failed")
         self.assertEqual(tuple(processing), (0.0, 0, 0))
         self.assertEqual(detection_count, 0)
+        self.assertEqual(json.loads(target_summary_json), target_config)
+        self.assertTrue(target_reference.is_file())
 
 
 if __name__ == "__main__":
