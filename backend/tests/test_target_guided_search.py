@@ -1,7 +1,11 @@
 """Regression tests for target-guided candidate ranking."""
 import unittest
 
-from app.services.video_analysis import _rank_target_search_results, _target_allowed_classes
+from app.services.video_analysis import (
+    _minimum_profile_observations,
+    _rank_target_search_results,
+    _target_allowed_classes,
+)
 
 
 class TargetGuidedRankingTests(unittest.TestCase):
@@ -74,6 +78,13 @@ class TargetGuidedRankingTests(unittest.TestCase):
         self.assertAlmostEqual(match["similarity_score"], (0.95 + 0.90 + 0.85) / 3, places=4)
         self.assertEqual(match["best_timestamp_seconds"], 4.2)
         self.assertEqual(match["best_frame_number"], 105)
+
+    def test_target_search_accepts_a_single_clear_appearance(self):
+        self.assertEqual(_minimum_profile_observations(True), 1)
+        self.assertEqual(
+            _minimum_profile_observations(False),
+            __import__("app.services.annotated_video", fromlist=["MIN_TRACK_OBSERVATIONS"]).MIN_TRACK_OBSERVATIONS,
+        )
 
     def test_target_type_selects_only_its_supported_detector_classes(self):
         self.assertEqual(_target_allowed_classes("person"), {"person"})
