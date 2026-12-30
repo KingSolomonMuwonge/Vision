@@ -1,5 +1,6 @@
 import { useEffect, useRef, useState } from 'react'
-import { Activity, AlertTriangle, ArrowUpRight, Bell, CheckCircle2, ChevronDown, Clock3, Expand, FileVideo, Fingerprint, LayoutDashboard, Menu, Moon, Palette, Play, Scan, Shield, ShieldAlert, Sun, UploadCloud, Video, Waves, X } from 'lucide-react'
+import { Activity, AlertTriangle, ArrowUpRight, Bell, CheckCircle2, ChevronDown, Clock3, Expand, FileVideo, Fingerprint, Menu, Moon, Palette, Play, Scan, ScanSearch, Shield, ShieldAlert, Sun, UploadCloud, Video, Waves, X } from 'lucide-react'
+import BehaviorAnalysisWorkspace from './BehaviorAnalysis'
 
 type Phase = 'idle' | 'ready' | 'processing' | 'complete'
 type Theme = 'light' | 'dark' | 'lavender' | 'ocean'
@@ -21,6 +22,10 @@ const API_BASE = ''
 const formatSize = (bytes: number) => bytes < 1024 * 1024 ? `${(bytes / 1024).toFixed(0)} KB` : `${(bytes / (1024 * 1024)).toFixed(1)} MB`
 
 export default function App() {
+  const [activeWorkspace, setActiveWorkspace] = useState<'appearance' | 'behavior'>(() => {
+    try { return window.localStorage.getItem('vision_active_workspace') === 'behavior' ? 'behavior' : 'appearance' }
+    catch { return 'appearance' }
+  })
   const [theme, setTheme] = useState<Theme>(() => {
     try {
       const saved = window.localStorage.getItem('vision_theme')
@@ -57,6 +62,10 @@ export default function App() {
   const classCounts = Object.entries(analysis?.summary?.objects_by_class || {}).sort((a, b) => b[1] - a[1])
   const identityProfiles = analysis?.object_profiles || []
   const selectedIdentity = identityProfiles.find(item => item.tracking_id === selectedIdentityTrackingId) || identityProfiles[0]
+
+  useEffect(() => {
+    try { window.localStorage.setItem('vision_active_workspace', activeWorkspace) } catch { /* Workspace remains active for this session. */ }
+  }, [activeWorkspace])
 
   useEffect(() => {
     document.documentElement.dataset.visionTheme = theme
@@ -408,13 +417,16 @@ export default function App() {
     <aside className="sidebar">
       <div className="brand"><div className="brand-mark"><Scan size={21}/></div><div><strong>VISION</strong><span>BY BLACK SPACE</span></div></div>
       <div className="workspace-label">WORKSPACE</div>
-      <nav><a className="nav-item active"><LayoutDashboard size={17}/> Overview</a><a className="nav-item muted"><Video size={17}/> Video analysis <span className="soon">LIVE</span></a><a className="nav-item muted"><Shield size={17}/> Intelligence reports</a></nav>
+      <nav>
+        <button type="button" className={activeWorkspace === 'appearance' ? 'nav-item active' : 'nav-item muted'} onClick={() => setActiveWorkspace('appearance')} aria-current={activeWorkspace === 'appearance' ? 'page' : undefined}><ScanSearch size={17}/> Appearance Search</button>
+        <button type="button" className={activeWorkspace === 'behavior' ? 'nav-item active' : 'nav-item muted'} onClick={() => setActiveWorkspace('behavior')} aria-current={activeWorkspace === 'behavior' ? 'page' : undefined}><Activity size={17}/> Behavior Analysis</button>
+      </nav>
       <div className="sidebar-bottom"><div className="profile"><div className="avatar">BS</div><div><strong>Black Space</strong><small>Vision workspace</small></div><ChevronDown size={15}/></div></div>
     </aside>
 
     <main className="main">
       <header className="topbar">
-        <div className="breadcrumb"><span>Workspace</span><b>/</b><strong>Video intelligence</strong></div>
+        <div className="breadcrumb"><span>Workspace</span><b>/</b><strong>{activeWorkspace === 'appearance' ? 'Appearance Search' : 'Behavior Analysis'}</strong></div>
         <div className="top-actions">
           <span className="environment"><i/> LIVE API</span>
           <div className="theme-switcher" aria-label="Choose appearance">
@@ -428,7 +440,8 @@ export default function App() {
         </div>
       </header>
       <div className="content">
-        <section className="page-heading"><div><div className="eyebrow"><span className="eyebrow-line"/> VIDEO INTELLIGENCE</div><h1>Video intelligence</h1><p>Upload footage, understand what happened, and find the objects that matter.</p></div><div className="heading-meta"><span className="live-indicator"/> PRIVATE WORKSPACE</div></section>
+        {activeWorkspace === 'appearance' ? <>
+        <section className="page-heading"><div><div className="eyebrow"><span className="eyebrow-line"/> APPEARANCE SEARCH</div><h1>Appearance Search</h1><p>Find a particular person or object by visual appearance in selected footage.</p></div><div className="heading-meta"><span className="live-indicator"/> PRIVATE WORKSPACE</div></section>
 
         <div className="notice"><div className="notice-icon"><Activity size={17}/></div><div><strong>Ready to analyse your video</strong><span>Vision finds visible objects, follows their movement and creates profiles you can review or search.</span></div><button aria-label="Dismiss notice"><X size={16}/></button></div>
 
@@ -515,7 +528,8 @@ export default function App() {
         </section>}
 
         <div className="bottom-grid"><section className="panel timeline-panel"><div className="panel-heading"><div><div className="section-kicker">06 / EVENT ACTIVITY</div><h2>Object activity</h2></div><span className="muted-label">RECORDED SIGHTINGS</span></div>{analysis?.detections?.length ? <div className="detection-list">{analysis.detections.slice(0, 14).map((item, index) => <div className="detection-row" key={item.frame_number + '-' + index}><div><strong>{item.class_name.toUpperCase()} #{item.class_tracking_id ?? item.tracking_id ?? '—'}</strong><small>Seen at {formatTimestamp(item.timestamp_seconds)}</small></div></div>)}{analysis.detections.length > 14 && <small className="detection-footnote">Showing the first 14 object sightings.</small>}</div> : <div className="empty-state"><div className="empty-icon"><Activity size={22}/></div><strong>{analysis?.status === 'completed' || analysis?.status === 'partial' ? 'No objects detected' : 'No detections yet'}</strong><span>{analysis?.status === 'completed' || analysis?.status === 'partial' ? 'No clear objects were found in this video.' : 'Detected objects and their timestamps will appear here after a video is analysed.'}</span></div>}</section><section className="panel report-panel"><div className="panel-heading"><div><div className="section-kicker">05 / VIDEO OUTPUT</div><h2>Annotated video</h2></div><Shield size={18} className="report-shield"/></div><div className={`report-empty ${analysis?.annotated_video_url ? 'has-annotated-video' : ''}`}>{analysis?.annotated_video_url ? <div className="annotated-video-block"><video ref={annotatedVideoRef} className="annotated-video-player" src={analysis.annotated_video_url} controls playsInline preload="metadata"/><div className="annotated-video-toolbar"><span><Video size={13}/> COMPLETE CLIP · TRACKED OBJECTS</span><button type="button" onClick={() => { const player = annotatedVideoRef.current; if (player?.requestFullscreen) void player.requestFullscreen().catch(() => undefined) }}><Expand size={13}/> Full screen</button><a href={analysis.annotated_video_download_url || analysis.annotated_video_url} download><ArrowUpRight size={13}/> Download MP4</a></div></div> : analysis?.preview_url ? <button type="button" className="detection-preview-trigger" onClick={() => setPreviewOpen(true)} aria-label="View annotated detection frame full screen"><img className="detection-preview" src={analysis.preview_url} alt="Annotated object-detection frame"/><span><Expand size={13}/> View full screen</span></button> : <div className="report-orbit"><ShieldAlert size={25}/></div>}<strong>{analysis?.annotated_video_url ? 'Full annotated video' : analysis?.preview_url ? 'Annotated detection frame' : 'Annotated video not ready'}</strong><p>{analysis?.annotated_video_url ? 'Watch detected objects and their tracking boxes as they move through the video.' : 'The annotated video will appear here after analysis.'}</p>{analysis?.summary?.annotated_video_warning && <p className="detection-footnote">Annotated video unavailable: {analysis.summary.annotated_video_warning}</p>}{!analysis?.annotated_video_url && analysis && ['completed', 'partial'].includes(analysis.status) && <button type="button" className="analyze-button" disabled={phase === 'processing'} onClick={renderAnnotatedVideo}><Video size={16}/>{phase === 'processing' ? 'Rendering annotated video...' : 'Generate annotated video'}<ArrowUpRight size={16}/></button>}{analysis?.summary?.annotated_video_note && <p className="detection-footnote">{analysis.summary.annotated_video_note}</p>}{analysis?.summary?.warning && <p className="detection-footnote">{analysis.summary.warning}</p>}{classCounts.slice(0, 6).map(([name, count]) => <span className="class-count" key={name}>{name}: {count}</span>)}<span>Review important matches before drawing conclusions.</span></div></section></div>
-        <footer><span>VISION <b>·</b> BY BLACK SPACE</span><span>VIDEO INTELLIGENCE WORKSPACE</span></footer>
+        <footer><span>VISION <b>·</b> BY BLACK SPACE</span><span>APPEARANCE SEARCH WORKSPACE</span></footer>
+        </> : <BehaviorAnalysisWorkspace/>}
       </div>
     </main>
     {previewOpen && analysis?.preview_url && <div className="image-lightbox" role="dialog" aria-modal="true" aria-label="Annotated detection frame" onClick={() => setPreviewOpen(false)}>
