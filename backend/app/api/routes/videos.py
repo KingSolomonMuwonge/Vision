@@ -72,6 +72,24 @@ def _validate_filename(filename: str) -> tuple[str, str]:
     return original_name, extension
 
 
+def _confirmed_target_match_results(summary_data: dict | None) -> list[dict]:
+    """Return only verified tracking identities from a saved target-search result."""
+    if not isinstance(summary_data, dict):
+        return []
+    target_search = summary_data.get("target_search")
+    results = target_search.get("results") if isinstance(target_search, dict) else None
+    if not isinstance(results, list):
+        return []
+    confirmed_results = [
+        result for result in results
+        if isinstance(result, dict) and result.get("identity_status") == "verified"
+    ][:5]
+    target_search["results"] = confirmed_results
+    # Old saved jobs may have counted provisional candidates in this field.
+    target_search["candidate_count"] = len(confirmed_results)
+    return confirmed_results
+
+
 def _target_match_profiles(summary_data: dict | None) -> list[dict]:
     """Return only profiles attached to the five ranked target-search results.
 
@@ -80,15 +98,14 @@ def _target_match_profiles(summary_data: dict | None) -> list[dict]:
     """
     if not isinstance(summary_data, dict):
         return []
-    target_search = summary_data.get("target_search")
-    results = target_search.get("results") if isinstance(target_search, dict) else None
+    results = _confirmed_target_match_results(summary_data)
     profiles = summary_data.get("object_profiles")
-    if not isinstance(results, list) or not isinstance(profiles, list):
+    if not isinstance(profiles, list):
         return []
 
     profiles_by_id: dict[int, dict] = {}
     for profile in profiles:
-        if not isinstance(profile, dict):
+        if not isinstance(profile, dict) or profile.get("identity_status") != "verified":
             continue
         try:
             profiles_by_id[int(profile.get("tracking_id", -1))] = profile
@@ -114,13 +131,9 @@ def _expose_target_match_clip_urls(job_id: str, summary_data: dict | None) -> di
     """Expose clip URLs for top-five results without leaking storage identifiers."""
     if not isinstance(summary_data, dict):
         return summary_data
+    results = _confirmed_target_match_results(summary_data)
     target_search = summary_data.get("target_search")
-    results = target_search.get("results") if isinstance(target_search, dict) else None
-    if not isinstance(results, list):
-        return summary_data
     for index, result in enumerate(results):
-        if not isinstance(result, dict):
-            continue
         storage_path = result.pop("clip_storage_path", None)
         if index < 5 and storage_path:
             try:
@@ -151,7 +164,11 @@ def _target_match_clip_storage_path(job_id: str, tracking_id: int) -> str:
             result_tracking_id = int(result.get("tracking_id", -1))
         except (TypeError, ValueError):
             continue
-        if result_tracking_id == tracking_id and result.get("clip_storage_path"):
+        if (
+            result_tracking_id == tracking_id
+            and result.get("identity_status") == "verified"
+            and result.get("clip_storage_path")
+        ):
             return str(result["clip_storage_path"])
     raise HTTPException(status_code=404, detail="The annotated clip for this match is not available")
 
