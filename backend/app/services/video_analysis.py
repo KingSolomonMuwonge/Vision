@@ -728,6 +728,7 @@ def _run_job_with_video(
                                 f"TARGET MATCH #{rank} · "
                                 f"{round(float(result.get('similarity_score', 0.0)) * 100)}% SIMILARITY"
                             ),
+                            preserve_class_tracking_ids=True,
                         )
                         if use_appwrite_storage:
                             file_id = upload_media_asset(
