@@ -459,7 +459,6 @@ def cleanup_expired_analysis_jobs(
     cutoff = ((now or datetime.now(UTC)) - timedelta(days=retention_days)).isoformat()
     analysis_root = (DATA_DIR / "analysis").resolve()
     target_reference_root = (analysis_root / "target-references").resolve()
-    terminal_statuses = ("completed", "partial", "failed")
 
     with get_connection() as connection:
         expired_jobs = connection.execute(
@@ -480,8 +479,16 @@ def cleanup_expired_analysis_jobs(
 
     for job in expired_jobs:
         job_id = str(job["id"])
-        job_directory = (analysis_root / job_id).resolve()
-        if not _is_within(job_directory, analysis_root) or job_directory == analysis_root:
+        raw_job_directory = analysis_root / job_id
+        if raw_job_directory.is_symlink():
+            skipped.append({"job_id": job_id, "reason": "job artifact directory is a symbolic link"})
+            continue
+        job_directory = raw_job_directory.resolve()
+        if (
+            Path(job_id).name != job_id
+            or not _is_within(job_directory, analysis_root)
+            or job_directory == analysis_root
+        ):
             skipped.append({"job_id": job_id, "reason": "job artifact directory is outside the analysis directory"})
             continue
 
@@ -501,7 +508,11 @@ def cleanup_expired_analysis_jobs(
         for raw_path in (job["preview_path"], annotated_path if not remote_file_id else None):
             if not raw_path:
                 continue
-            candidate = Path(str(raw_path)).resolve()
+            raw_candidate = Path(str(raw_path))
+            if raw_candidate.is_symlink():
+                unsafe_path = str(raw_path)
+                break
+            candidate = raw_candidate.resolve()
             if not _is_within(candidate, analysis_root) or candidate == analysis_root:
                 unsafe_path = str(raw_path)
                 break
@@ -519,9 +530,11 @@ def cleanup_expired_analysis_jobs(
             target_search = summary.get("target_search") or {}
             raw_reference = target_search.get("reference_path")
             if raw_reference:
-                reference_path = Path(str(raw_reference)).resolve()
+                raw_reference_path = Path(str(raw_reference))
+                reference_path = raw_reference_path.resolve()
                 if (
-                    _is_within(reference_path, target_reference_root)
+                    not raw_reference_path.is_symlink()
+                    and _is_within(reference_path, target_reference_root)
                     and reference_path != target_reference_root
                 ):
                     target_reference_paths.append(reference_path)
