@@ -112,7 +112,7 @@ export default function App() {
     const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
     if (!supportsFinePointer || prefersReducedMotion) return
 
-    const cardSelector = '.panel, .metric-card, .identity-card, .object-search-result, .notice, .dropzone, .selected-file, .analysis-intro, .identity-detail, .identity-fact, .identity-route, .report-empty, .system-card'
+    const cardSelector = '.panel, .metric-card, .identity-card, .object-search-result, .notice, .dropzone, .selected-file, .analysis-intro, .identity-detail, .identity-fact, .identity-route, .report-empty, .system-card, .behavior-event, .empty-state, .behavior-track-table-wrap, .behavior-limitations, .activity-chart'
     let activeCard: HTMLElement | null = null
 
     const clearCard = (card: HTMLElement | null) => {
