@@ -147,7 +147,7 @@ export default function App() {
   const chooseFile = (picked?: File) => {
     if (!picked) return
     if (!picked.type.startsWith('video/')) { alert('Please choose a video file.'); return }
-    if (picked.size > 500 * 1024 * 1024) { alert('Maximum file size is 500 MB.'); return }
+    if (picked.size > 50 * 1000 * 1000) { alert('Maximum file size is 50 MB while cloud video storage is enabled.'); return }
     stopPolling()
     clearActiveJob()
     if (preview) URL.revokeObjectURL(preview)
@@ -286,7 +286,7 @@ export default function App() {
         setApiMessage('Uploading video: ' + percent + '%')
       }
 
-      setApiMessage('Assembling uploaded video on Railway...')
+      setApiMessage('Finalizing your video in cloud storage...')
       const completeResponse = await fetch(API_BASE + '/api/v1/videos/uploads/' + uploadSession.upload_id + '/complete', { method: 'POST', signal: uploadController.signal })
       if (!completeResponse.ok) {
         const detail = await completeResponse.json().catch(() => ({}))
@@ -357,7 +357,7 @@ export default function App() {
             <div className="panel-heading"><div><div className="section-kicker">01 / SOURCE FOOTAGE</div><h2>Upload video</h2></div><span className="format-pill">MP4 · MOV · AVI · WEBM</span></div>
             {!file ? <div className={`dropzone ${dragging ? 'dragging' : ''}`} onDragOver={e=>{e.preventDefault();setDragging(true)}} onDragLeave={()=>setDragging(false)} onDrop={e=>{e.preventDefault();setDragging(false);chooseFile(e.dataTransfer.files[0])}} onClick={()=>inputRef.current?.click()} role="button" tabIndex={0} onKeyDown={e=>e.key==='Enter'&&inputRef.current?.click()}>
               <input ref={inputRef} type="file" accept="video/*,.mp4,.mov,.avi,.webm" hidden onChange={e=>chooseFile(e.target.files?.[0])}/>
-              <div className="upload-icon"><UploadCloud size={25}/></div><h3>Drop your video here</h3><p>or <span>browse files</span> from your computer</p><small>Maximum file size: 500 MB</small>
+              <div className="upload-icon"><UploadCloud size={25}/></div><h3>Drop your video here</h3><p>or <span>browse files</span> from your computer</p><small>Maximum file size: 50 MB</small>
             </div> : <div className="selected-file"><div className="file-icon"><FileVideo size={23}/></div><div className="file-info"><strong>{file.name}</strong><span>{formatSize(file.size)} · Ready to upload</span></div><button className="remove-file" onClick={reset} aria-label="Remove video"><X size={17}/></button></div>}
             {file && <div className="video-preview"><div className="preview-label"><span>VIDEO PREVIEW</span><span>LOCAL FILE</span></div><video ref={videoRef} src={preview} controls playsInline/><div className="video-foot"><span><CheckCircle2 size={14}/> Video loaded in browser</span><button onClick={()=>inputRef.current?.click()}>Replace video</button><input ref={inputRef} type="file" accept="video/*" hidden onChange={e=>chooseFile(e.target.files?.[0])}/></div></div>}
             <div className="upload-footer"><span><Shield size={14}/> Your selected video is uploaded to the Vision API when you start analysis.</span><span>SECURE BY DESIGN</span></div>
