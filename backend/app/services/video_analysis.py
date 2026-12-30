@@ -724,3 +724,20 @@ def process_analysis_job(job_id: str) -> None:
                 job_id,
                 exc_info=True,
             )
+    finally:
+        # Reference images are temporary processing inputs, not permanent media.
+        try:
+            with get_connection() as connection:
+                row = connection.execute(
+                    "SELECT summary_json FROM analysis_jobs WHERE id = ?", (job_id,)
+                ).fetchone()
+            options = json.loads(row["summary_json"]) if row and row["summary_json"] else {}
+            target = options.get("target_search") if isinstance(options, dict) else None
+            raw_path = target.get("reference_path") if isinstance(target, dict) else None
+            if raw_path:
+                reference_path = Path(raw_path).resolve()
+                reference_root = (DATA_DIR / "analysis" / "target-references").resolve()
+                if reference_root in reference_path.parents:
+                    reference_path.unlink(missing_ok=True)
+        except Exception:
+            logger.warning("Could not clean up target reference for job %s", job_id, exc_info=True)
