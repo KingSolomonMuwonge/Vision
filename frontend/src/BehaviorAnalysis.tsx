@@ -102,34 +102,9 @@ export default function BehaviorAnalysisWorkspace() {
   }
 
   useEffect(() => {
-    const storedJobId = window.localStorage.getItem('vision_behavior_job_id')
-    if (!storedJobId) return
-    const controller = new AbortController()
-    abortRef.current = controller
-    setPhase('processing')
-    setMessage('Restoring your saved behavior analysis...')
-    void (async () => {
-      try {
-        const restored = await getJob(storedJobId, controller.signal)
-        setJob(restored)
-        if (restored.status === 'completed' || restored.status === 'partial') {
-          setProgress(100)
-          await getReport(storedJobId, controller.signal)
-          setPhase('complete')
-        } else if (restored.status === 'failed') {
-          setPhase('failed')
-          setError(restored.error || restored.message || 'The saved analysis failed.')
-        } else {
-          await pollJob(storedJobId, controller)
-        }
-      } catch (reason) {
-        if (!controller.signal.aborted) {
-          setPhase('failed')
-          setError(reason instanceof Error ? reason.message : 'Could not restore the saved behavior analysis.')
-        }
-      }
-    })()
-    return () => controller.abort()
+    // Behavior Analysis also opens as a clean workspace, without showing the previous clip.
+    try { window.localStorage.removeItem('vision_behavior_job_id') }
+    catch { /* The workspace remains fresh for this session. */ }
   }, [])
 
   useEffect(() => () => {
