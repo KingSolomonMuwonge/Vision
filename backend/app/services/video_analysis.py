@@ -181,10 +181,16 @@ def _rank_target_search_results(
     eligible_tracking_ids: set[int] | None = None,
 ) -> dict:
     """Attach the five generated match profiles to the complete candidate ranking."""
+    # Provisional profiles are intentionally excluded from both match
+    # ranking and profile creation in the Appearance Search results.
     profiles_by_tracking_id = {
         int(profile.get("tracking_id", -1)): profile
         for profile in identity_profiles
-        if isinstance(profile, dict) and profile.get("tracking_id") is not None
+        if (
+            isinstance(profile, dict)
+            and profile.get("tracking_id") is not None
+            and profile.get("identity_status") == "verified"
+        )
     }
     candidate_ranking = _rank_target_candidate_scores(
         target_candidate_scores,
@@ -209,10 +215,13 @@ def _rank_target_search_results(
     return {
         "object_type": target_type,
         "model": "Open Model Zoo OSNet appearance re-identification",
-        "candidate_count": len(candidate_ranking),
+        "candidate_count": len(results),
         "results": results[:5],
         "human_review_required": True,
-        "message": "Candidates were compared with the reference during video analysis. Similarity scores are not proof of identity.",
+        "message": (
+            "Only confirmed tracked identities are shown. Ranking reflects visual similarity "
+            "to the reference and is not proof of a real-world identity."
+        ),
     }
 
 def _run_job(job_id: str) -> None:
@@ -605,11 +614,16 @@ def _run_job_with_video(
 
         # Generate detailed profiles only for the five highest-ranked matches to
         # the selected target. Detection and tracking still cover eligible objects.
+        verified_tracking_ids = {
+            int(tracking_id)
+            for tracking_id, metadata in identity_metadata.items()
+            if metadata.get("identity_status") == "verified"
+        }
         target_candidate_ranking = (
             _rank_target_candidate_scores(
                 target_candidate_scores,
                 track_id_map=track_id_map,
-                eligible_tracking_ids=set(renderable_tracks),
+                eligible_tracking_ids=verified_tracking_ids,
             )
             if target_reference_vector is not None
             else []
