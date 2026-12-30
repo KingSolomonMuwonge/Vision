@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import logging
 import os
 import shutil
 from datetime import UTC, datetime
@@ -39,6 +40,7 @@ from app.services.reid_features import ReIdFeatureExtractor
 from app.services.appwrite_storage import MAX_FILE_BYTES as APPWRITE_MAX_FILE_BYTES, is_configured as appwrite_is_configured, upload_video as upload_video_to_appwrite, download_video as download_appwrite_video, upload_video_chunk as upload_appwrite_video_chunk, is_video_chunk_uploaded as is_appwrite_video_chunk_uploaded, record_video_metadata as record_appwrite_video_metadata, delete_video_upload as delete_appwrite_video_upload
 
 router = APIRouter(prefix="/videos", tags=["videos"])
+logger = logging.getLogger(__name__)
 UPLOAD_DIR = Path(os.getenv("VISION_UPLOAD_DIR", "data/uploads"))
 UPLOAD_TEMP_DIR = Path(os.getenv("VISION_UPLOAD_TEMP_DIR", str(DATA_DIR / "upload_sessions")))
 MAX_UPLOAD_BYTES = min(int(os.getenv("VISION_MAX_UPLOAD_BYTES", str(500 * 1024 * 1024))), APPWRITE_MAX_FILE_BYTES) if appwrite_is_configured() else int(os.getenv("VISION_MAX_UPLOAD_BYTES", str(500 * 1024 * 1024)))
@@ -314,6 +316,11 @@ async def upload_video_chunk(upload_id: UUID, chunk_index: int, request: Request
                 total_size=int(session["size_bytes"]),
             )
         except Exception as error:
+            logger.exception(
+                "Appwrite rejected video upload chunk %s for upload %s",
+                chunk_index,
+                upload_key,
+            )
             already_uploaded = await asyncio.to_thread(
                 is_appwrite_video_chunk_uploaded,
                 upload_key,
