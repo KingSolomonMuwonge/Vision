@@ -101,7 +101,7 @@ def _draw_preview(frame, detections: list[dict], destination: Path) -> None:
 def _run_job(job_id: str) -> None:
     with get_connection() as connection:
         job = connection.execute(
-            "SELECT id, video_id FROM analysis_jobs WHERE id = ?", (job_id,)
+            "SELECT id, video_id, summary_json FROM analysis_jobs WHERE id = ?", (job_id,)
         ).fetchone()
         if job is None:
             logger.warning("Analysis job %s no longer exists", job_id)
@@ -112,11 +112,27 @@ def _run_job(job_id: str) -> None:
 
     if video is None:
         raise FileNotFoundError("The source video record no longer exists.")
+    job_options = json.loads(job["summary_json"]) if job["summary_json"] else {}
+    target_config = job_options.get("target_search") if isinstance(job_options, dict) else None
+    target_image_path = Path(target_config["reference_path"]) if isinstance(target_config, dict) and target_config.get("reference_path") else None
+    target_type = str(target_config.get("object_type", "")) if isinstance(target_config, dict) else None
     with materialize_video(str(video["storage_path"])) as video_path:
-        _run_job_with_video(job_id, video_path, video_id=str(job["video_id"]))
+        _run_job_with_video(
+            job_id,
+            video_path,
+            video_id=str(job["video_id"]),
+            target_image_path=target_image_path,
+            target_type=target_type,
+        )
 
 
-def _run_job_with_video(job_id: str, video_path: Path, video_id: str | None = None) -> None:
+def _run_job_with_video(
+    job_id: str,
+    video_path: Path,
+    video_id: str | None = None,
+    target_image_path: Path | None = None,
+    target_type: str | None = None,
+) -> None:
     if not video_path.is_file():
         raise FileNotFoundError("The uploaded video file is missing from persistent storage.")
 
@@ -174,6 +190,23 @@ def _run_job_with_video(job_id: str, video_path: Path, video_id: str | None = No
         previous_frame = None
         previous_detections: list[dict] = []
         reid_extractor = ReIdFeatureExtractor()
+        target_reference_vector = None
+        target_allowed_classes = {"person"} if target_type == "person" else {"car", "bus", "truck"} if target_type == "vehicle" else set()
+        if target_image_path is not None and target_image_path.is_file() and target_allowed_classes:
+            target_image = cv2.imread(str(target_image_path), cv2.IMREAD_COLOR)
+            if target_image is None or target_image.size == 0:
+                raise ValueError("The saved target reference image could not be decoded.")
+            target_height, target_width = target_image.shape[:2]
+            target_features = reid_extractor.extract(
+                target_image, (0, 0, target_width, target_height),
+                "person" if target_type == "person" else "car",
+            )
+            target_embedding = target_features.get("embedding")
+            if not target_embedding:
+                raise ValueError("Vision could not create an appearance embedding from the target reference image.")
+            import numpy as np
+            target_reference_vector = np.asarray(target_embedding, dtype=np.float32)
+        target_candidate_scores: dict[int, dict] = {}
         vehicle_recognizer = VehicleDINORecognizer()
         vehicle_dino_samples: Counter[int] = Counter()
         vehicle_dino_total = 0
@@ -270,6 +303,28 @@ def _run_job_with_video(job_id: str, video_path: Path, video_id: str | None = No
                     )
                     last_reid_frame[tracking_id] = frame_number
                     reid_sample_count[tracking_id] += 1
+                    if (
+                        target_reference_vector is not None
+                        and str(item["class_name"]).casefold() in target_allowed_classes
+                        and identity_features.get("embedding")
+                    ):
+                        candidate_vector = np.asarray(identity_features["embedding"], dtype=np.float32)
+                        similarity = float(np.dot(target_reference_vector, candidate_vector))
+                        if math.isfinite(similarity):
+                            candidate = target_candidate_scores.setdefault(
+                                tracking_id,
+                                {
+                                    "scores": [],
+                                    "best_score": -1.0,
+                                    "best_timestamp_seconds": 0.0,
+                                    "best_frame_number": frame_number,
+                                },
+                            )
+                            candidate["scores"].append(similarity)
+                            if similarity > candidate["best_score"]:
+                                candidate["best_score"] = similarity
+                                candidate["best_timestamp_seconds"] = round(frame_number / fps, 3)
+                                candidate["best_frame_number"] = frame_number
 
                 center_x = (float(item["x1"]) + float(item["x2"])) / 2.0
                 center_y = (float(item["y1"]) + float(item["y2"])) / 2.0
@@ -527,8 +582,45 @@ def _run_job_with_video(job_id: str, video_path: Path, video_id: str | None = No
                 annotated_video_path = None
                 if use_appwrite_storage:
                     output_path.unlink(missing_ok=True)
+        target_search_summary = None
+        if target_reference_vector is not None:
+            profiles_by_tracking_id = {
+                int(profile.get("tracking_id", -1)): profile
+                for profile in identity_profiles
+                if isinstance(profile, dict) and profile.get("tracking_id") is not None
+            }
+            ranked_target_matches = []
+            for tracking_id, candidate in target_candidate_scores.items():
+                profile = profiles_by_tracking_id.get(tracking_id)
+                if profile is None or not candidate["scores"]:
+                    continue
+                strongest = sorted(candidate["scores"], reverse=True)[:3]
+                ranked_target_matches.append({
+                    "tracking_id": tracking_id,
+                    "object_id": profile.get("object_id") or f"OBJ-{tracking_id:04d}",
+                    "class_name": profile.get("class_name", "object"),
+                    "class_tracking_id": profile.get("class_tracking_id"),
+                    "identity_status": profile.get("identity_status", "provisional"),
+                    "similarity_score": round(sum(strongest) / len(strongest), 4),
+                    "best_frame_score": round(float(candidate["best_score"]), 4),
+                    "best_timestamp_seconds": candidate["best_timestamp_seconds"],
+                    "best_frame_number": candidate["best_frame_number"],
+                    "sample_count": len(candidate["scores"]),
+                    "thumbnail_url": profile.get("thumbnail_url"),
+                })
+            ranked_target_matches.sort(key=lambda item: item["similarity_score"], reverse=True)
+            target_search_summary = {
+                "object_type": target_type,
+                "model": "Open Model Zoo OSNet appearance re-identification",
+                "candidate_count": len(ranked_target_matches),
+                "results": ranked_target_matches[:5],
+                "human_review_required": True,
+                "message": "Candidates were compared with the reference during video analysis. Similarity scores are not proof of identity.",
+            }
+
         summary = {
             "object_profiles": identity_profiles,
+            "target_search": target_search_summary,
             "frames_analyzed": processed_frames,
             "total_detections": total_detections,
             "tracked_entities": annotated_tracks,
