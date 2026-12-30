@@ -110,6 +110,51 @@ def _target_match_profiles(summary_data: dict | None) -> list[dict]:
             seen_tracking_ids.add(tracking_id)
     return matched_profiles
 
+def _expose_target_match_clip_urls(job_id: str, summary_data: dict | None) -> dict | None:
+    """Expose clip URLs for top-five results without leaking storage identifiers."""
+    if not isinstance(summary_data, dict):
+        return summary_data
+    target_search = summary_data.get("target_search")
+    results = target_search.get("results") if isinstance(target_search, dict) else None
+    if not isinstance(results, list):
+        return summary_data
+    for result in results[:5]:
+        if not isinstance(result, dict):
+            continue
+        storage_path = result.pop("clip_storage_path", None)
+        if storage_path:
+            try:
+                tracking_id = int(result.get("tracking_id", -1))
+            except (TypeError, ValueError):
+                continue
+            result["match_clip_url"] = f"/api/v1/videos/jobs/{job_id}/matches/{tracking_id}/clip"
+    return summary_data
+
+
+def _target_match_clip_storage_path(job_id: str, tracking_id: int) -> str:
+    """Find a clip only when it belongs to one of the job's five ranked matches."""
+    with get_connection() as connection:
+        row = connection.execute(
+            "SELECT summary_json FROM analysis_jobs WHERE id = ?", (job_id,)
+        ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="Analysis job not found")
+    summary_data = json.loads(row["summary_json"]) if row["summary_json"] else {}
+    target_search = summary_data.get("target_search")
+    results = target_search.get("results") if isinstance(target_search, dict) else None
+    if not isinstance(results, list):
+        raise HTTPException(status_code=404, detail="No target-match clips are available for this job")
+    for result in results[:5]:
+        if not isinstance(result, dict):
+            continue
+        try:
+            result_tracking_id = int(result.get("tracking_id", -1))
+        except (TypeError, ValueError):
+            continue
+        if result_tracking_id == tracking_id and result.get("clip_storage_path"):
+            return str(result["clip_storage_path"])
+    raise HTTPException(status_code=404, detail="The annotated clip for this match is not available")
+
 
 def _read_analysis_job(job_id: str) -> AnalysisJobRead:
     with get_connection() as connection:
@@ -166,9 +211,13 @@ def _read_analysis_job(job_id: str) -> AnalysisJobRead:
         class_track_numbers[(class_id, int(track["tracking_id"]))] = next_class_number[class_id]
 
     summary_data = json.loads(row["summary_json"]) if row["summary_json"] else None
+    summary_data = _expose_target_match_clip_urls(job_id, summary_data)
     object_profiles_data = _target_match_profiles(summary_data)
     object_profiles = [ObjectIdentityRead(**profile) for profile in object_profiles_data]
     summary = AnalysisSummary(**summary_data) if summary_data else None
+    appearance_search_job = bool(
+        isinstance(summary_data, dict) and isinstance(summary_data.get("target_search"), dict)
+    )
     preview_path = Path(row["preview_path"]) if row["preview_path"] else None
     preview_url = (
         f"/api/v1/videos/jobs/{job_id}/preview"
@@ -176,7 +225,9 @@ def _read_analysis_job(job_id: str) -> AnalysisJobRead:
         else None
     )
     annotated_storage_path = str(row["annotated_video_path"] or "")
-    if annotated_storage_path.startswith("appwrite://"):
+    if appearance_search_job:
+        annotated_video_available = False
+    elif annotated_storage_path.startswith("appwrite://"):
         annotated_video_available = True
     else:
         annotated_path = Path(annotated_storage_path) if annotated_storage_path else None
@@ -1107,6 +1158,16 @@ def _get_annotated_video_storage_path(job_id: str) -> str:
         raise HTTPException(status_code=404, detail="Analysis job not found")
     if not row["annotated_video_path"]:
         raise HTTPException(status_code=404, detail="The annotated video is not ready for this analysis")
+    with get_connection() as connection:
+        summary_row = connection.execute(
+            "SELECT summary_json FROM analysis_jobs WHERE id = ?", (job_id,)
+        ).fetchone()
+    saved_summary = json.loads(summary_row["summary_json"]) if summary_row and summary_row["summary_json"] else {}
+    if isinstance(saved_summary, dict) and isinstance(saved_summary.get("target_search"), dict):
+        raise HTTPException(
+            status_code=409,
+            detail="Appearance Search uses individual annotated match clips, not a full-length annotated video.",
+        )
     return str(row["annotated_video_path"])
 
 
@@ -1157,6 +1218,12 @@ def _render_saved_annotated_video(job_id: str) -> AnalysisJobRead:
         ).fetchone()
         if job is None:
             raise HTTPException(status_code=404, detail="Analysis job not found")
+        saved_summary = json.loads(job["summary_json"]) if job["summary_json"] else {}
+        if isinstance(saved_summary, dict) and isinstance(saved_summary.get("target_search"), dict):
+            raise HTTPException(
+                status_code=409,
+                detail="Appearance Search uses individual annotated match clips, not a full-length annotated video.",
+            )
         if job["status"] not in {"completed", "partial"}:
             raise HTTPException(status_code=409, detail="Wait for object detection to finish before rendering the annotated video")
         if job["annotated_video_path"]:
@@ -1277,6 +1344,42 @@ def _render_saved_annotated_video(job_id: str) -> AnalysisJobRead:
 async def render_saved_annotated_video(job_id: str) -> AnalysisJobRead:
     """Create the annotated MP4 from saved detections without re-running object detection."""
     return await asyncio.to_thread(_render_saved_annotated_video, job_id)
+
+@router.get("/jobs/{job_id}/matches/{tracking_id}/clip")
+async def get_target_match_clip(job_id: str, tracking_id: int) -> FileResponse:
+    """Stream the short annotated clip for one of the five ranked target matches."""
+    storage_path = _target_match_clip_storage_path(job_id, tracking_id)
+    filename = f"vision-{job_id}-match-{tracking_id}.mp4"
+    if storage_path.startswith("appwrite://"):
+        file_id = storage_path.removeprefix("appwrite://")
+        try:
+            file_bytes = await asyncio.to_thread(download_appwrite_video, file_id)
+        except Exception as error:
+            logger.exception("Could not retrieve target-match clip %s from Appwrite", file_id)
+            raise HTTPException(
+                status_code=502,
+                detail="The target-match clip could not be retrieved from cloud storage.",
+            ) from error
+        with tempfile.NamedTemporaryFile(
+            prefix="vision-match-response-", suffix=".mp4", delete=False
+        ) as handle:
+            temporary_path = Path(handle.name)
+            handle.write(file_bytes)
+        return FileResponse(
+            temporary_path,
+            media_type="video/mp4",
+            filename=filename,
+            background=BackgroundTask(temporary_path.unlink, missing_ok=True),
+        )
+
+    clip_path = Path(storage_path)
+    allowed_root = (DATA_DIR / "analysis" / job_id / "matches").resolve()
+    resolved_clip = clip_path.resolve()
+    if allowed_root not in resolved_clip.parents or not resolved_clip.is_file():
+        raise HTTPException(status_code=404, detail="The annotated match clip file is missing")
+    return FileResponse(resolved_clip, media_type="video/mp4", filename=filename)
+
+
 
 
 @router.get("/jobs/{job_id}/annotated-video")
