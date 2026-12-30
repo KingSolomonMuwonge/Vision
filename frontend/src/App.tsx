@@ -108,6 +108,79 @@ export default function App() {
   }, [previewOpen])
 
   useEffect(() => {
+    const supportsFinePointer = window.matchMedia('(hover: hover) and (pointer: fine)').matches
+    const prefersReducedMotion = window.matchMedia('(prefers-reduced-motion: reduce)').matches
+    if (!supportsFinePointer || prefersReducedMotion) return
+
+    const cardSelector = '.panel, .metric-card, .identity-card, .object-search-result, .notice, .dropzone, .selected-file, .analysis-intro, .identity-detail, .identity-fact, .identity-route, .report-empty, .system-card, .behavior-event, .empty-state, .behavior-track-table-wrap, .behavior-limitations, .activity-chart'
+    let activeCard: HTMLElement | null = null
+
+    const clearCard = (card: HTMLElement | null) => {
+      if (!card) return
+      card.removeAttribute('data-pointer-active')
+      card.style.removeProperty('--pointer-x')
+      card.style.removeProperty('--pointer-y')
+      card.style.removeProperty('--magnet-x')
+      card.style.removeProperty('--magnet-y')
+      card.style.removeProperty('--tilt-x')
+      card.style.removeProperty('--tilt-y')
+    }
+
+    const clearActiveCard = () => {
+      clearCard(activeCard)
+      activeCard = null
+    }
+
+    const handlePointerMove = (event: PointerEvent) => {
+      if (event.pointerType !== 'mouse') return
+
+      const card = event.target instanceof Element
+        ? event.target.closest<HTMLElement>(cardSelector)
+        : null
+
+      if (!card) {
+        clearActiveCard()
+        return
+      }
+
+      if (activeCard !== card) {
+        clearCard(activeCard)
+        activeCard = card
+        card.classList.add('pointer-glow-card')
+      }
+
+      const bounds = card.getBoundingClientRect()
+      if (!bounds.width || !bounds.height) return
+
+      const pointerX = Math.min(100, Math.max(0, ((event.clientX - bounds.left) / bounds.width) * 100))
+      const pointerY = Math.min(100, Math.max(0, ((event.clientY - bounds.top) / bounds.height) * 100))
+      card.dataset.pointerActive = 'true'
+      card.style.setProperty('--pointer-x', pointerX.toFixed(1) + '%')
+      card.style.setProperty('--pointer-y', pointerY.toFixed(1) + '%')
+
+      if (card.matches('.identity-card')) {
+        const offsetX = Math.max(-1, Math.min(1, (event.clientX - bounds.left - bounds.width / 2) / (bounds.width / 2)))
+        const offsetY = Math.max(-1, Math.min(1, (event.clientY - bounds.top - bounds.height / 2) / (bounds.height / 2)))
+        card.style.setProperty('--magnet-x', (offsetX * 5.5).toFixed(2) + 'px')
+        card.style.setProperty('--magnet-y', (offsetY * 5.5).toFixed(2) + 'px')
+        card.style.setProperty('--tilt-x', (-offsetY * 3.2).toFixed(2) + 'deg')
+        card.style.setProperty('--tilt-y', (offsetX * 3.2).toFixed(2) + 'deg')
+      }
+    }
+
+    window.addEventListener('pointermove', handlePointerMove, { passive: true })
+    window.addEventListener('blur', clearActiveCard)
+    window.addEventListener('pointerleave', clearActiveCard)
+
+    return () => {
+      window.removeEventListener('pointermove', handlePointerMove)
+      window.removeEventListener('blur', clearActiveCard)
+      window.removeEventListener('pointerleave', clearActiveCard)
+      clearActiveCard()
+    }
+  }, [])
+
+  useEffect(() => {
     if (!activeMatchClip) return
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') setActiveMatchClip(null)
