@@ -7,6 +7,7 @@ import math
 import os
 import sqlite3
 import shutil
+import tempfile
 import time
 from collections import Counter
 from datetime import UTC, datetime
@@ -25,7 +26,7 @@ from app.services.annotated_video import (
     render_annotated_video,
 )
 from app.services.database import DATA_DIR, get_connection
-from app.services.appwrite_storage import materialize_video
+from app.services.appwrite_storage import is_configured as appwrite_storage_is_configured, materialize_video, upload_media_asset
 from app.services.object_detection import detect_objects
 from app.services.object_tracking import ByteTrack, LOW_SCORE_THRESHOLD
 from app.services.object_identity import (
@@ -112,10 +113,10 @@ def _run_job(job_id: str) -> None:
     if video is None:
         raise FileNotFoundError("The source video record no longer exists.")
     with materialize_video(str(video["storage_path"])) as video_path:
-        _run_job_with_video(job_id, video_path)
+        _run_job_with_video(job_id, video_path, video_id=str(job["video_id"]))
 
 
-def _run_job_with_video(job_id: str, video_path: Path) -> None:
+def _run_job_with_video(job_id: str, video_path: Path, video_id: str | None = None) -> None:
     if not video_path.is_file():
         raise FileNotFoundError("The uploaded video file is missing from persistent storage.")
 
@@ -359,8 +360,9 @@ def _run_job_with_video(job_id: str, video_path: Path) -> None:
         if frame_count <= 0:
             planned_frames = processed_frames
 
-        annotated_video_path: Path | None = None
+        annotated_video_path: str | None = None
         annotated_video_warning: str | None = None
+        rendered_frame_count = 0
         annotated_video_note: str | None = None
 
         # Only confirmed tracklets are eligible for cross-fragment identity
@@ -450,14 +452,23 @@ def _run_job_with_video(job_id: str, video_path: Path) -> None:
                     _draw_preview(preview_frame, preview_boxes, preview_path)
 
         source_size_bytes = video_path.stat().st_size
-        # The renderer streams frames directly to a single H.264 output; no
-        # full-size intermediate MP4 is written to the persistent volume.
+        use_appwrite_storage = appwrite_storage_is_configured()
+        if use_appwrite_storage:
+            # Keep generated output in the container's temporary workspace.
+            # The Railway data volume can be nearly full because source videos
+            # and application state no longer belong there.
+            render_root = Path(tempfile.gettempdir()) / "vision-annotated"
+        else:
+            render_root = DATA_DIR / "analysis" / job_id
+        render_root.mkdir(parents=True, exist_ok=True)
+
         minimum_free_bytes = int(source_size_bytes * 1.25) + 8 * 1024 * 1024
-        free_bytes = shutil.disk_usage(DATA_DIR).free
+        free_bytes = shutil.disk_usage(render_root).free
 
         if free_bytes < minimum_free_bytes:
+            storage_location = "temporary processing workspace" if use_appwrite_storage else "Railway volume"
             annotated_video_warning = (
-                "There is not enough free space on the Railway volume to render a second video copy. "
+                f"There is not enough free space in the {storage_location} to render the annotated video. "
                 f"Available: {free_bytes // (1024 * 1024)} MB; "
                 f"estimated required: {minimum_free_bytes // (1024 * 1024)} MB."
             )
@@ -468,9 +479,8 @@ def _run_job_with_video(job_id: str, video_path: Path) -> None:
                 progress=max(90.0, min(98.0, float(processed_frames) / max(planned_frames, 1) * 90.0)),
                 message="Rendering the complete annotated video with interpolated tracking boxes...",
             )
+            output_path = render_root / f"vision-{job_id}-annotated.mp4"
             try:
-                output_path = DATA_DIR / "analysis" / job_id / "annotated.mp4"
-
                 def report_render_progress(rendered: int, total: int) -> None:
                     if total > 0:
                         render_progress = 90.0 + min(8.0, rendered / total * 8.0)
@@ -480,7 +490,7 @@ def _run_job_with_video(job_id: str, video_path: Path) -> None:
                             message=f"Rendering annotated video ({rendered}/{total} original frames)...",
                         )
 
-                annotated_video_path, rendered_frame_count, annotated_video_note = render_annotated_video(
+                rendered_path, rendered_frame_count, annotated_video_note = render_annotated_video(
                     video_path,
                     output_path,
                     renderable_tracks,
@@ -489,17 +499,34 @@ def _run_job_with_video(job_id: str, video_path: Path) -> None:
                     minimum_observations=MIN_TRACK_OBSERVATIONS,
                     max_interpolation_gap_seconds=MAX_INTERPOLATION_GAP_SECONDS,
                 )
+
+                if use_appwrite_storage:
+                    file_id = upload_media_asset(
+                        rendered_path,
+                        video_id=video_id or job_id,
+                        filename=f"vision-{job_id}-annotated.mp4",
+                        content_type="video/mp4",
+                        asset_type="annotated_video",
+                        created_at=_now(),
+                    )
+                    annotated_video_path = f"appwrite://{file_id}"
+                    rendered_path.unlink(missing_ok=True)
+                else:
+                    annotated_video_path = str(rendered_path)
+
                 logger.info(
-                    "Rendered annotated video for job %s: %s frames, %s tracked IDs",
+                    "Rendered annotated video for job %s: %s frames, %s tracked IDs; storage=%s",
                     job_id,
                     rendered_frame_count,
                     tracker.tracked_entity_count,
+                    "Appwrite" if use_appwrite_storage else "Railway",
                 )
             except Exception as error:
-                logger.exception("Could not render annotated video for job %s", job_id)
+                logger.exception("Could not render or store annotated video for job %s", job_id)
                 annotated_video_warning = str(error)[:1000]
                 annotated_video_path = None
-
+                if use_appwrite_storage:
+                    output_path.unlink(missing_ok=True)
         summary = {
             "object_profiles": identity_profiles,
             "frames_analyzed": processed_frames,
