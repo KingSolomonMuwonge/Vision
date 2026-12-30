@@ -23,6 +23,7 @@ from app.services.annotated_video import (
     MIN_TRACK_OBSERVATIONS,
     filter_renderable_tracks,
     interpolate_track_boxes,
+    match_clip_frame_range,
     render_annotated_video,
 )
 from app.services.database import DATA_DIR, get_connection
@@ -663,82 +664,8 @@ def _run_job_with_video(
                     preview_path = DATA_DIR / "analysis" / job_id / "preview.jpg"
                     _draw_preview(preview_frame, preview_boxes, preview_path)
 
-        source_size_bytes = video_path.stat().st_size
         use_appwrite_storage = appwrite_storage_is_configured()
-        if use_appwrite_storage:
-            # Keep generated output in the container's temporary workspace.
-            # The Railway data volume can be nearly full because source videos
-            # and application state no longer belong there.
-            render_root = Path(tempfile.gettempdir()) / "vision-annotated"
-        else:
-            render_root = DATA_DIR / "analysis" / job_id
-        render_root.mkdir(parents=True, exist_ok=True)
-
-        minimum_free_bytes = int(source_size_bytes * 1.25) + 8 * 1024 * 1024
-        free_bytes = shutil.disk_usage(render_root).free
-
-        if free_bytes < minimum_free_bytes:
-            storage_location = "temporary processing workspace" if use_appwrite_storage else "Railway volume"
-            annotated_video_warning = (
-                f"There is not enough free space in the {storage_location} to render the annotated video. "
-                f"Available: {free_bytes // (1024 * 1024)} MB; "
-                f"estimated required: {minimum_free_bytes // (1024 * 1024)} MB."
-            )
-            logger.warning("Skipping annotated video for job %s: %s", job_id, annotated_video_warning)
-        else:
-            _set_job(
-                job_id,
-                progress=max(90.0, min(98.0, float(processed_frames) / max(planned_frames, 1) * 90.0)),
-                message="Rendering the complete annotated video with interpolated tracking boxes...",
-            )
-            output_path = render_root / f"vision-{job_id}-annotated.mp4"
-            try:
-                def report_render_progress(rendered: int, total: int) -> None:
-                    if total > 0:
-                        render_progress = 90.0 + min(8.0, rendered / total * 8.0)
-                        _set_job(
-                            job_id,
-                            progress=render_progress,
-                            message=f"Rendering annotated video ({rendered}/{total} original frames)...",
-                        )
-
-                rendered_path, rendered_frame_count, annotated_video_note = render_annotated_video(
-                    video_path,
-                    output_path,
-                    renderable_tracks,
-                    progress_callback=report_render_progress,
-                    confidence_threshold=ANNOTATION_CONFIDENCE_THRESHOLD,
-                    minimum_observations=MIN_TRACK_OBSERVATIONS,
-                    max_interpolation_gap_seconds=MAX_INTERPOLATION_GAP_SECONDS,
-                )
-
-                if use_appwrite_storage:
-                    file_id = upload_media_asset(
-                        rendered_path,
-                        video_id=video_id or job_id,
-                        filename=f"vision-{job_id}-annotated.mp4",
-                        content_type="video/mp4",
-                        asset_type="annotated_video",
-                        created_at=_now(),
-                    )
-                    annotated_video_path = f"appwrite://{file_id}"
-                    rendered_path.unlink(missing_ok=True)
-                else:
-                    annotated_video_path = str(rendered_path)
-
-                logger.info(
-                    "Rendered annotated video for job %s: %s frames, %s tracked IDs; storage=%s",
-                    job_id,
-                    rendered_frame_count,
-                    tracker.tracked_entity_count,
-                    "Appwrite" if use_appwrite_storage else "Railway",
-                )
-            except Exception as error:
-                logger.exception("Could not render or store annotated video for job %s", job_id)
-                annotated_video_warning = str(error)[:1000]
-                annotated_video_path = None
-                if use_appwrite_storage:
-                    output_path.unlink(missing_ok=True)
+        match_clip_warning: str | None = None
         target_search_summary = (
             _rank_target_search_results(
                 target_candidate_scores,
@@ -750,6 +677,174 @@ def _run_job_with_video(
             if target_reference_vector is not None
             else None
         )
+
+        if target_search_summary is not None:
+            # Appearance Search produces one short annotated clip for each of
+            # the five ranked matches. It deliberately does not render a
+            # full-length annotated MP4 containing every detected object.
+            render_root = (
+                Path(tempfile.gettempdir()) / "vision-match-clips"
+                if use_appwrite_storage
+                else DATA_DIR / "analysis" / job_id / "matches"
+            )
+            render_root.mkdir(parents=True, exist_ok=True)
+            free_bytes = shutil.disk_usage(render_root).free
+            if free_bytes < 16 * 1024 * 1024:
+                match_clip_warning = (
+                    "There is not enough free space in the temporary clip-rendering workspace "
+                    f"({free_bytes // (1024 * 1024)} MB available)."
+                )
+            else:
+                match_results = target_search_summary.get("results", [])[:5]
+                for rank, result in enumerate(match_results, start=1):
+                    tracking_id = int(result["tracking_id"])
+                    observations = renderable_tracks.get(tracking_id)
+                    if not observations:
+                        result["clip_warning"] = "The selected match has no renderable track observations."
+                        continue
+                    clip_start_frame, clip_end_frame = match_clip_frame_range(
+                        int(result.get("best_frame_number", 0)),
+                        fps,
+                        frame_count,
+                        clip_duration_seconds=8.0,
+                    )
+                    output_path = render_root / f"vision-{job_id}-match-{rank}-{tracking_id}.mp4"
+                    _set_job(
+                        job_id,
+                        progress=min(98.0, 90.0 + rank * 1.5),
+                        message=f"Rendering annotated match clip {rank}/{len(match_results)}...",
+                    )
+                    try:
+                        rendered_path, rendered_frames, _ = render_annotated_video(
+                            video_path,
+                            output_path,
+                            {tracking_id: observations},
+                            confidence_threshold=ANNOTATION_CONFIDENCE_THRESHOLD,
+                            minimum_observations=1,
+                            max_interpolation_gap_seconds=MAX_INTERPOLATION_GAP_SECONDS,
+                            start_frame=clip_start_frame,
+                            end_frame=clip_end_frame,
+                            overlay_label=(
+                                f"TARGET MATCH #{rank} · "
+                                f"{round(float(result.get('similarity_score', 0.0)) * 100)}% SIMILARITY"
+                            ),
+                            preserve_class_tracking_ids=True,
+                        )
+                        if use_appwrite_storage:
+                            file_id = upload_media_asset(
+                                rendered_path,
+                                video_id=video_id or job_id,
+                                filename=f"vision-{job_id}-match-{rank}-{tracking_id}.mp4",
+                                content_type="video/mp4",
+                                asset_type="target_match_clip",
+                                created_at=_now(),
+                            )
+                            result["clip_storage_path"] = f"appwrite://{file_id}"
+                            rendered_path.unlink(missing_ok=True)
+                        else:
+                            result["clip_storage_path"] = str(rendered_path)
+                        result["clip_duration_seconds"] = round(
+                            rendered_frames / fps, 2
+                        )
+                        result["clip_start_seconds"] = round(clip_start_frame / fps, 2)
+                        result["clip_end_seconds"] = round(clip_end_frame / fps, 2)
+                    except Exception as error:
+                        logger.exception(
+                            "Could not render target match clip %s for job %s",
+                            tracking_id,
+                            job_id,
+                        )
+                        output_path.unlink(missing_ok=True)
+                        result["clip_warning"] = str(error)[:500]
+                        match_clip_warning = match_clip_warning or str(error)[:500]
+
+            if match_clip_warning:
+                target_search_summary["clip_warning"] = match_clip_warning
+            target_search_summary["clips_created"] = sum(
+                1 for result in target_search_summary.get("results", [])
+                if result.get("clip_storage_path")
+            )
+            annotated_video_path = None
+            annotated_video_warning = None
+            annotated_video_note = (
+                "Appearance Search creates a separate short annotated clip for each ranked match."
+            )
+        else:
+            # Behavior Analysis retains its existing complete annotated video.
+            target_search_summary = None
+            source_size_bytes = video_path.stat().st_size
+            render_root = (
+                Path(tempfile.gettempdir()) / "vision-annotated"
+                if use_appwrite_storage
+                else DATA_DIR / "analysis" / job_id
+            )
+            render_root.mkdir(parents=True, exist_ok=True)
+
+            minimum_free_bytes = int(source_size_bytes * 1.25) + 8 * 1024 * 1024
+            free_bytes = shutil.disk_usage(render_root).free
+
+            if free_bytes < minimum_free_bytes:
+                storage_location = "temporary processing workspace" if use_appwrite_storage else "Railway volume"
+                annotated_video_warning = (
+                    f"There is not enough free space in the {storage_location} to render the annotated video. "
+                    f"Available: {free_bytes // (1024 * 1024)} MB; "
+                    f"estimated required: {minimum_free_bytes // (1024 * 1024)} MB."
+                )
+                logger.warning("Skipping annotated video for job %s: %s", job_id, annotated_video_warning)
+            else:
+                _set_job(
+                    job_id,
+                    progress=max(90.0, min(98.0, float(processed_frames) / max(planned_frames, 1) * 90.0)),
+                    message="Rendering the complete annotated video with interpolated tracking boxes...",
+                )
+                output_path = render_root / f"vision-{job_id}-annotated.mp4"
+                try:
+                    def report_render_progress(rendered: int, total: int) -> None:
+                        if total > 0:
+                            render_progress = 90.0 + min(8.0, rendered / total * 8.0)
+                            _set_job(
+                                job_id,
+                                progress=render_progress,
+                                message=f"Rendering annotated video ({rendered}/{total} original frames)...",
+                            )
+
+                    rendered_path, rendered_frame_count, annotated_video_note = render_annotated_video(
+                        video_path,
+                        output_path,
+                        renderable_tracks,
+                        progress_callback=report_render_progress,
+                        confidence_threshold=ANNOTATION_CONFIDENCE_THRESHOLD,
+                        minimum_observations=MIN_TRACK_OBSERVATIONS,
+                        max_interpolation_gap_seconds=MAX_INTERPOLATION_GAP_SECONDS,
+                    )
+
+                    if use_appwrite_storage:
+                        file_id = upload_media_asset(
+                            rendered_path,
+                            video_id=video_id or job_id,
+                            filename=f"vision-{job_id}-annotated.mp4",
+                            content_type="video/mp4",
+                            asset_type="annotated_video",
+                            created_at=_now(),
+                        )
+                        annotated_video_path = f"appwrite://{file_id}"
+                        rendered_path.unlink(missing_ok=True)
+                    else:
+                        annotated_video_path = str(rendered_path)
+
+                    logger.info(
+                        "Rendered annotated video for job %s: %s frames, %s tracked IDs; storage=%s",
+                        job_id,
+                        rendered_frame_count,
+                        tracker.tracked_entity_count,
+                        "Appwrite" if use_appwrite_storage else "Railway",
+                    )
+                except Exception as error:
+                    logger.exception("Could not render or store annotated video for job %s", job_id)
+                    annotated_video_warning = str(error)[:1000]
+                    annotated_video_path = None
+                    if use_appwrite_storage:
+                        output_path.unlink(missing_ok=True)
 
         summary = {
             "object_profiles": identity_profiles,
@@ -782,6 +877,11 @@ def _run_job_with_video(
             "tracking_model": "ByteTrack-style Kalman + class-refined association with camera-motion compensation",
             "annotated_video_frames": rendered_frame_count if annotated_video_path else 0,
             "annotated_tracks": annotated_tracks if annotated_video_path else 0,
+            "target_match_clips": (
+                int(target_search_summary.get("clips_created", 0))
+                if target_search_summary is not None else 0
+            ),
+            "target_match_clip_warning": match_clip_warning,
             "annotation_confidence_threshold": ANNOTATION_CONFIDENCE_THRESHOLD,
             "annotation_visible_confidence_threshold": TRACK_VISIBLE_CONFIDENCE_THRESHOLD,
             "annotation_min_observations": MIN_TRACK_OBSERVATIONS,
@@ -820,9 +920,11 @@ def _run_job_with_video(
             summary_json=json.dumps(summary),
             model_name=model_name,
             message=(
-                final_message + " The full annotated MP4 is ready for playback."
-                if annotated_video_path else
+                final_message + f" Created {target_search_summary.get('clips_created', 0)} annotated top-match clips."
+                if target_search_summary is not None else
                 final_message + (
+                    " The full annotated MP4 is ready for playback."
+                    if annotated_video_path else
                     " Annotated video was not generated: " + annotated_video_warning
                     if annotated_video_warning else ""
                 )

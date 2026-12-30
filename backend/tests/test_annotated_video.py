@@ -2,7 +2,11 @@ from __future__ import annotations
 
 import unittest
 
-from app.services.annotated_video import filter_renderable_tracks, interpolate_track_boxes
+from app.services.annotated_video import (
+    filter_renderable_tracks,
+    interpolate_track_boxes,
+    match_clip_frame_range,
+)
 
 
 def observation(frame: int, x1: float, x2: float) -> dict:
@@ -18,6 +22,16 @@ def observation(frame: int, x1: float, x2: float) -> dict:
 
 
 class AnnotatedVideoInterpolationTests(unittest.TestCase):
+    def test_match_clip_is_eight_seconds_and_centred_on_best_appearance(self) -> None:
+        self.assertEqual(match_clip_frame_range(250, 25.0, 1000, 8.0), (150, 350))
+
+    def test_match_clip_is_bounded_at_video_start_and_end(self) -> None:
+        self.assertEqual(match_clip_frame_range(10, 25.0, 1000, 8.0), (0, 200))
+        self.assertEqual(match_clip_frame_range(995, 25.0, 1000, 8.0), (800, 1000))
+
+    def test_short_source_uses_its_available_frames(self) -> None:
+        self.assertEqual(match_clip_frame_range(15, 25.0, 50, 8.0), (0, 50))
+
     def test_box_moves_smoothly_between_sampled_frames(self) -> None:
         history = {7: [observation(0, 0, 20), observation(10, 100, 120)]}
         boxes = interpolate_track_boxes(history, 5)
