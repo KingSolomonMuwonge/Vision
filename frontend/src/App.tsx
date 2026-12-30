@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Activity, AlertTriangle, ArrowUpRight, Bell, CheckCircle2, ChevronDown, Clock3, Expand, FileVideo, Fingerprint, Menu, Moon, Palette, Play, Scan, ScanSearch, Shield, ShieldAlert, Sun, UploadCloud, Waves, X } from 'lucide-react'
+import { Activity, AlertTriangle, ArrowUpRight, Bell, CheckCircle2, ChevronDown, Clock3, Expand, FileVideo, Fingerprint, Menu, Moon, Palette, Play, Scan, ScanSearch, Shield, Sun, UploadCloud, Waves, X } from 'lucide-react'
 import BehaviorAnalysisWorkspace from './BehaviorAnalysis'
 
 type Phase = 'idle' | 'ready' | 'processing' | 'complete'
@@ -172,7 +172,7 @@ export default function App() {
     stopPolling()
     clearActiveJob()
     if (preview) URL.revokeObjectURL(preview)
-    setFile(picked); setPreview(URL.createObjectURL(picked)); setPhase('ready'); setProgress(0); setApiError(''); setApiMessage(''); setAnalysis(null); setSelectedIdentityTrackingId(null); setObjectSearchResults([]); setObjectSearchError('')
+    setFile(picked); setPreview(URL.createObjectURL(picked)); setPhase('ready'); setProgress(0); setApiError(''); setApiMessage(''); setAnalysis(null); setSelectedIdentityTrackingId(null); setActiveMatchClip(null); setObjectSearchResults([]); setObjectSearchError('')
   }
   const pollAnalysis = async (jobId: string, runId: number) => {
     let consecutiveErrors = 0
@@ -356,7 +356,7 @@ export default function App() {
     }
   }
 
-  const reset = () => { stopPolling(); clearActiveJob(); window.localStorage.removeItem('vision_latest_job_id'); if (preview) URL.revokeObjectURL(preview); setFile(null); setPreview(''); setPhase('idle'); setProgress(0); setApiMessage(''); setApiError(''); setAnalysis(null); setSelectedIdentityTrackingId(null); setReferenceImage(null); setObjectSearchResults([]); setObjectSearchError(''); if (referenceImageInputRef.current) referenceImageInputRef.current.value = ''; if (inputRef.current) inputRef.current.value = '' }
+  const reset = () => { stopPolling(); clearActiveJob(); window.localStorage.removeItem('vision_latest_job_id'); if (preview) URL.revokeObjectURL(preview); setFile(null); setPreview(''); setPhase('idle'); setProgress(0); setApiMessage(''); setApiError(''); setAnalysis(null); setSelectedIdentityTrackingId(null); setActiveMatchClip(null); setReferenceImage(null); setObjectSearchResults([]); setObjectSearchError(''); if (referenceImageInputRef.current) referenceImageInputRef.current.value = ''; if (inputRef.current) inputRef.current.value = '' }
 
   return <div className="app-shell" data-theme={theme}>
     <aside className="sidebar">
@@ -498,7 +498,7 @@ export default function App() {
         </div>
         {activeMatchClip.match_clip_url
           ? <video className="match-video-player" src={activeMatchClip.match_clip_url} controls autoPlay playsInline preload="metadata"/>
-          : <div className="match-video-unavailable"><Video size={24}/><strong>Annotated clip unavailable</strong><span>{activeMatchClip.clip_warning || 'Vision could not create a playback clip for this match.'}</span></div>}
+          : <div className="match-video-unavailable"><FileVideo size={24}/><strong>Annotated clip unavailable</strong><span>{activeMatchClip.clip_warning || 'Vision could not create a playback clip for this match.'}</span></div>}
         <div className="match-video-footer"><span>Only this ranked match is highlighted in the clip.</span>{activeMatchClip.clip_duration_seconds ? <span>{activeMatchClip.clip_duration_seconds.toFixed(1)} seconds</span> : null}</div>
       </div>
     </div>}
