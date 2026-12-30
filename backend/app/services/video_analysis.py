@@ -98,6 +98,50 @@ def _draw_preview(frame, detections: list[dict], destination: Path) -> None:
         raise RuntimeError("Could not save the annotated detection preview.")
 
 
+def _rank_target_search_results(
+    target_candidate_scores: dict[int, dict],
+    identity_profiles: list[dict],
+    target_type: str,
+) -> dict:
+    """Return at most five distinct tracked candidates ranked by repeated appearance."""
+    profiles_by_tracking_id = {
+        int(profile.get("tracking_id", -1)): profile
+        for profile in identity_profiles
+        if isinstance(profile, dict) and profile.get("tracking_id") is not None
+    }
+    ranked = []
+    for tracking_id, candidate in target_candidate_scores.items():
+        profile = profiles_by_tracking_id.get(tracking_id)
+        scores = candidate.get("scores", [])
+        if profile is None or not scores:
+            continue
+        strongest = sorted((float(score) for score in scores), reverse=True)[:3]
+        if not all(math.isfinite(score) for score in strongest):
+            continue
+        ranked.append({
+            "tracking_id": tracking_id,
+            "object_id": profile.get("object_id") or f"OBJ-{tracking_id:04d}",
+            "class_name": profile.get("class_name", "object"),
+            "class_tracking_id": profile.get("class_tracking_id"),
+            "identity_status": profile.get("identity_status", "provisional"),
+            "similarity_score": round(sum(strongest) / len(strongest), 4),
+            "best_frame_score": round(float(candidate.get("best_score", max(strongest))), 4),
+            "best_timestamp_seconds": float(candidate.get("best_timestamp_seconds", 0.0)),
+            "best_frame_number": int(candidate.get("best_frame_number", 0)),
+            "sample_count": len(scores),
+            "thumbnail_url": profile.get("thumbnail_url"),
+        })
+    ranked.sort(key=lambda item: item["similarity_score"], reverse=True)
+    return {
+        "object_type": target_type,
+        "model": "Open Model Zoo OSNet appearance re-identification",
+        "candidate_count": len(ranked),
+        "results": ranked[:5],
+        "human_review_required": True,
+        "message": "Candidates were compared with the reference during video analysis. Similarity scores are not proof of identity.",
+    }
+
+
 def _run_job(job_id: str) -> None:
     with get_connection() as connection:
         job = connection.execute(
@@ -589,41 +633,15 @@ def _run_job_with_video(
                 annotated_video_path = None
                 if use_appwrite_storage:
                     output_path.unlink(missing_ok=True)
-        target_search_summary = None
-        if target_reference_vector is not None:
-            profiles_by_tracking_id = {
-                int(profile.get("tracking_id", -1)): profile
-                for profile in identity_profiles
-                if isinstance(profile, dict) and profile.get("tracking_id") is not None
-            }
-            ranked_target_matches = []
-            for tracking_id, candidate in target_candidate_scores.items():
-                profile = profiles_by_tracking_id.get(tracking_id)
-                if profile is None or not candidate["scores"]:
-                    continue
-                strongest = sorted(candidate["scores"], reverse=True)[:3]
-                ranked_target_matches.append({
-                    "tracking_id": tracking_id,
-                    "object_id": profile.get("object_id") or f"OBJ-{tracking_id:04d}",
-                    "class_name": profile.get("class_name", "object"),
-                    "class_tracking_id": profile.get("class_tracking_id"),
-                    "identity_status": profile.get("identity_status", "provisional"),
-                    "similarity_score": round(sum(strongest) / len(strongest), 4),
-                    "best_frame_score": round(float(candidate["best_score"]), 4),
-                    "best_timestamp_seconds": candidate["best_timestamp_seconds"],
-                    "best_frame_number": candidate["best_frame_number"],
-                    "sample_count": len(candidate["scores"]),
-                    "thumbnail_url": profile.get("thumbnail_url"),
-                })
-            ranked_target_matches.sort(key=lambda item: item["similarity_score"], reverse=True)
-            target_search_summary = {
-                "object_type": target_type,
-                "model": "Open Model Zoo OSNet appearance re-identification",
-                "candidate_count": len(ranked_target_matches),
-                "results": ranked_target_matches[:5],
-                "human_review_required": True,
-                "message": "Candidates were compared with the reference during video analysis. Similarity scores are not proof of identity.",
-            }
+        target_search_summary = (
+            _rank_target_search_results(
+                target_candidate_scores,
+                identity_profiles,
+                target_type or "person",
+            )
+            if target_reference_vector is not None
+            else None
+        )
 
         summary = {
             "object_profiles": identity_profiles,
