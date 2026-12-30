@@ -365,15 +365,15 @@ export default function App() {
     }
   }
 
-  const reset = () => { stopPolling(); clearActiveJob(); if (preview) URL.revokeObjectURL(preview); setFile(null); setPreview(''); setPhase('idle'); setProgress(0); setApiMessage(''); setApiError(''); setAnalysis(null); setSelectedIdentityTrackingId(null); setProfilesExpanded(false); setReferenceImage(null); setObjectSearchResults([]); setObjectSearchError(''); if (referenceImageInputRef.current) referenceImageInputRef.current.value = ''; if (inputRef.current) inputRef.current.value = '' }
+  const reset = () => { stopPolling(); clearActiveJob(); window.localStorage.removeItem('vision_latest_job_id'); if (preview) URL.revokeObjectURL(preview); setFile(null); setPreview(''); setPhase('idle'); setProgress(0); setApiMessage(''); setApiError(''); setAnalysis(null); setSelectedIdentityTrackingId(null); setProfilesExpanded(false); setReferenceImage(null); setObjectSearchResults([]); setObjectSearchError(''); if (referenceImageInputRef.current) referenceImageInputRef.current.value = ''; if (inputRef.current) inputRef.current.value = '' }
 
   return <div className="app-shell" data-theme={theme}>
     <aside className="sidebar">
       <div className="brand"><div className="brand-mark"><Scan size={21}/></div><div><strong>VISION</strong><span>BY BLACK SPACE</span></div></div>
       <div className="workspace-label">WORKSPACE</div>
       <nav>
-        <button type="button" className={activeWorkspace === 'appearance' ? 'nav-item active' : 'nav-item muted'} onClick={() => setActiveWorkspace('appearance')} aria-current={activeWorkspace === 'appearance' ? 'page' : undefined}><ScanSearch size={17}/> Appearance Search</button>
-        <button type="button" className={activeWorkspace === 'behavior' ? 'nav-item active' : 'nav-item muted'} onClick={() => setActiveWorkspace('behavior')} aria-current={activeWorkspace === 'behavior' ? 'page' : undefined}><Activity size={17}/> Behavior Analysis</button>
+        <button type="button" className={activeWorkspace === 'appearance' ? 'nav-item active' : 'nav-item muted'} onClick={() => { if (activeWorkspace !== 'appearance') reset(); setActiveWorkspace('appearance') }} aria-current={activeWorkspace === 'appearance' ? 'page' : undefined}><ScanSearch size={17}/> Appearance Search</button>
+        <button type="button" className={activeWorkspace === 'behavior' ? 'nav-item active' : 'nav-item muted'} onClick={() => { if (activeWorkspace !== 'behavior') reset(); setActiveWorkspace('behavior') }} aria-current={activeWorkspace === 'behavior' ? 'page' : undefined}><Activity size={17}/> Behavior Analysis</button>
       </nav>
       <div className="sidebar-bottom"><div className="profile"><div className="avatar">BS</div><div><strong>Black Space</strong><small>Vision workspace</small></div><ChevronDown size={15}/></div></div>
     </aside>
