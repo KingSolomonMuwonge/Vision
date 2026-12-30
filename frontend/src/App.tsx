@@ -80,6 +80,52 @@ export default function App() {
   }, [preview])
 
   useEffect(() => {
+    const activeJobId = window.localStorage.getItem('vision_active_job_id')
+    const latestJobId = window.localStorage.getItem('vision_latest_job_id')
+    const endpoint = activeJobId
+      ? '/api/v1/videos/jobs/' + encodeURIComponent(activeJobId)
+      : latestJobId
+        ? '/api/v1/videos/jobs/' + encodeURIComponent(latestJobId)
+        : '/api/v1/videos/jobs/latest'
+    const controller = new AbortController()
+
+    fetch(API_BASE + endpoint, { signal: controller.signal })
+      .then(async response => {
+        if (!response.ok) return null
+        return await response.json() as AnalysisJob
+      })
+      .then(restored => {
+        if (!restored || controller.signal.aborted) return
+        window.localStorage.setItem('vision_latest_job_id', restored.id)
+        setAnalysis(restored)
+        if (restored.status === 'completed' || restored.status === 'partial') {
+          activeJobIdRef.current = null
+          setActiveJobId(null)
+          window.localStorage.removeItem('vision_active_job_id')
+          setProgress(100)
+          setPhase('complete')
+          setApiMessage(restored.message || 'The saved analysis has been restored.')
+        } else if (restored.status === 'queued' || restored.status === 'processing') {
+          activeJobIdRef.current = restored.id
+          setActiveJobId(restored.id)
+          window.localStorage.setItem('vision_active_job_id', restored.id)
+          setProgress(Math.min(99, Math.round(restored.progress || 0)))
+          setPhase('ready')
+          setApiMessage('A saved analysis job is available. Resume its status without uploading again.')
+        } else if (restored.status === 'failed') {
+          activeJobIdRef.current = null
+          setActiveJobId(null)
+          window.localStorage.removeItem('vision_active_job_id')
+          setPhase('ready')
+          setApiError(restored.error || restored.message || 'The saved analysis failed.')
+        }
+      })
+      .catch(() => undefined)
+
+    return () => controller.abort()
+  }, [])
+
+  useEffect(() => {
     if (!previewOpen) return
     const handleKeyDown = (event: KeyboardEvent) => {
       if (event.key === 'Escape') setPreviewOpen(false)
@@ -339,6 +385,7 @@ export default function App() {
       activeJobIdRef.current = created.id
       setActiveJobId(created.id)
       window.localStorage.setItem('vision_active_job_id', created.id)
+      window.localStorage.setItem('vision_latest_job_id', created.id)
       setAnalysis(created)
       const runId = ++pollRunRef.current
       await pollAnalysis(created.id, runId)
