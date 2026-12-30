@@ -118,11 +118,11 @@ def _expose_target_match_clip_urls(job_id: str, summary_data: dict | None) -> di
     results = target_search.get("results") if isinstance(target_search, dict) else None
     if not isinstance(results, list):
         return summary_data
-    for result in results[:5]:
+    for index, result in enumerate(results):
         if not isinstance(result, dict):
             continue
         storage_path = result.pop("clip_storage_path", None)
-        if storage_path:
+        if index < 5 and storage_path:
             try:
                 tracking_id = int(result.get("tracking_id", -1))
             except (TypeError, ValueError):
