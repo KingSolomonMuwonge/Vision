@@ -1,12 +1,14 @@
 """Regression tests for automatic cleanup of expired analysis jobs."""
 from __future__ import annotations
 
+import json
 import tempfile
 import unittest
 from datetime import UTC, datetime, timedelta
 from pathlib import Path
+from unittest.mock import MagicMock, patch
 
-from app.services import database
+from app.services import appwrite_storage, database
 
 
 class ExpiredAnalysisJobCleanupTests(unittest.TestCase):
@@ -73,10 +75,15 @@ class ExpiredAnalysisJobCleanupTests(unittest.TestCase):
         thumbnail.write_bytes(b"thumbnail")
         preview.write_bytes(b"preview")
         annotated.write_bytes(b"annotated-output")
+        target_dir = self.analysis_dir / "target-references"
+        target_dir.mkdir()
+        target_reference = target_dir / "old-local-job.jpg"
+        target_reference.write_bytes(b"target-reference")
         self._insert_job(
             "old-local-job",
             preview_path=str(preview),
             annotated_video_path=str(annotated),
+            summary_json=json.dumps({"target_search": {"reference_path": str(target_reference)}}),
         )
 
         result = database.cleanup_expired_analysis_jobs(
@@ -87,6 +94,7 @@ class ExpiredAnalysisJobCleanupTests(unittest.TestCase):
         self.assertEqual([item["job_id"] for item in result["deleted"]], ["old-local-job"])
         self.assertGreaterEqual(result["bytes_freed"], len(b"thumbnailpreviewannotated-output"))
         self.assertFalse(job_dir.exists())
+        self.assertFalse(target_reference.exists())
         self.assertTrue(self.source.is_file())
         with database.get_connection() as connection:
             self.assertIsNotNone(connection.execute(
@@ -118,6 +126,52 @@ class ExpiredAnalysisJobCleanupTests(unittest.TestCase):
         self.assertEqual([item["job_id"] for item in result["deleted"]], ["old-cloud-job"])
         self.assertFalse(job_dir.exists())
         self.assertTrue(self.source.is_file())
+
+    def test_remote_deletion_failure_keeps_job_record_for_retry(self) -> None:
+        self._insert_job(
+            "retryable-cloud-job",
+            annotated_video_path="appwrite://unavailable-file",
+        )
+
+        def fail_remote_delete(_: str) -> None:
+            raise RuntimeError("Appwrite is temporarily unavailable")
+
+        result = database.cleanup_expired_analysis_jobs(
+            retention_days=30,
+            now=self.now,
+            remote_asset_deleter=fail_remote_delete,
+        )
+
+        self.assertEqual(result["deleted"], [])
+        self.assertEqual(result["skipped"][0]["job_id"], "retryable-cloud-job")
+        with database.get_connection() as connection:
+            self.assertIsNotNone(connection.execute(
+                "SELECT id FROM analysis_jobs WHERE id = 'retryable-cloud-job'"
+            ).fetchone())
+
+    def test_appwrite_media_deletion_removes_file_and_metadata_row(self) -> None:
+        storage = MagicMock()
+        tables = MagicMock()
+        tables.list_rows.return_value = {"rows": [{"$id": "metadata-row"}]}
+
+        with (
+            patch.object(appwrite_storage, "_services", return_value=(storage, tables)),
+            patch.object(appwrite_storage, "BUCKET_ID", "vision-assets"),
+            patch.object(appwrite_storage, "DATABASE_ID", "vision-db"),
+            patch.object(appwrite_storage, "TABLE_ID", "media_assets"),
+        ):
+            appwrite_storage.delete_media_asset("annotated-file")
+
+        storage.delete_file.assert_called_once_with(
+            bucket_id="vision-assets",
+            file_id="annotated-file",
+        )
+        tables.list_rows.assert_called_once()
+        tables.delete_row.assert_called_once_with(
+            database_id="vision-db",
+            table_id="media_assets",
+            row_id="metadata-row",
+        )
 
     def test_recent_and_active_jobs_are_preserved(self) -> None:
         recent_dir = self.analysis_dir / "recent-job"
