@@ -42,6 +42,7 @@ class ExpiredAnalysisJobCleanupTests(unittest.TestCase):
         preview_path: str | None = None,
         annotated_video_path: str | None = None,
         summary_json: str | None = None,
+        completed_days_ago: int | None = None,
     ) -> None:
         with database.get_connection() as connection:
             connection.execute(
@@ -53,8 +54,8 @@ class ExpiredAnalysisJobCleanupTests(unittest.TestCase):
             connection.execute(
                 """INSERT INTO analysis_jobs
                    (id, video_id, status, created_at, preview_path,
-                    annotated_video_path, summary_json)
-                   VALUES (?, 'source-video', ?, ?, ?, ?, ?)""",
+                    annotated_video_path, summary_json, completed_at)
+                   VALUES (?, 'source-video', ?, ?, ?, ?, ?, ?)""",
                 (
                     job_id,
                     status,
@@ -62,6 +63,10 @@ class ExpiredAnalysisJobCleanupTests(unittest.TestCase):
                     preview_path,
                     annotated_video_path,
                     summary_json,
+                    (
+                        (self.now - timedelta(days=completed_days_ago)).isoformat()
+                        if completed_days_ago is not None else None
+                    ),
                 ),
             )
 
@@ -183,6 +188,11 @@ class ExpiredAnalysisJobCleanupTests(unittest.TestCase):
         recent_preview.write_bytes(b"recent")
         active_preview.write_bytes(b"active")
         self._insert_job("recent-job", age_days=5, preview_path=str(recent_preview))
+        self._insert_job(
+            "recently-completed-job",
+            age_days=90,
+            completed_days_ago=2,
+        )
         self._insert_job("active-job", status="processing", preview_path=str(active_preview))
 
         result = database.cleanup_expired_analysis_jobs(
@@ -199,6 +209,9 @@ class ExpiredAnalysisJobCleanupTests(unittest.TestCase):
             ).fetchone())
             self.assertIsNotNone(connection.execute(
                 "SELECT id FROM analysis_jobs WHERE id = 'active-job'"
+            ).fetchone())
+            self.assertIsNotNone(connection.execute(
+                "SELECT id FROM analysis_jobs WHERE id = 'recently-completed-job'"
             ).fetchone())
 
 
