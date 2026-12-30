@@ -413,9 +413,9 @@ export default function App() {
           <div className="panel-heading"><div><div className="section-kicker">01 / SEARCH TARGET</div><h2>What are you looking for?</h2></div><span className="sample-label">DEFINE TARGET FIRST</span></div>
           <p className="object-search-intro">Choose a clear reference image and tell Vision whether you are looking for a person or a vehicle. Upload the footage after defining your target.</p>
           <div className="object-search-controls">
-            <input ref={referenceImageInputRef} type="file" accept="image/jpeg,image/png,image/webp" hidden onChange={event => chooseReferenceImage(event.target.files?.[0])}/>
-            <button type="button" className="reference-image-picker" onClick={() => referenceImageInputRef.current?.click()}><UploadCloud size={18}/><span><strong>{referenceImage ? referenceImage.name : 'Upload target reference image'}</strong><small>{referenceImage ? formatSize(referenceImage.size) + ' · Target selected' : 'JPG, PNG or WEBP · max 15 MB'}</small></span><ArrowUpRight size={15}/></button>
-            <label className="object-type-select"><span>TARGET TYPE</span><select value={objectType} onChange={event => { setObjectType(event.target.value as 'person' | 'vehicle'); setObjectSearchResults([]); setObjectSearchError('') }}><option value="person">Person</option><option value="vehicle">Vehicle (car, bus or truck)</option></select></label>
+            <input ref={referenceImageInputRef} type="file" accept="image/jpeg,image/png,image/webp" hidden disabled={phase === 'processing' || Boolean(activeJobId)} onChange={event => chooseReferenceImage(event.target.files?.[0])}/>
+            <button type="button" className="reference-image-picker" disabled={phase === 'processing' || Boolean(activeJobId)} onClick={() => referenceImageInputRef.current?.click()}><UploadCloud size={18}/><span><strong>{referenceImage ? referenceImage.name : 'Upload target reference image'}</strong><small>{referenceImage ? formatSize(referenceImage.size) + ' · Target selected' : 'JPG, PNG or WEBP · max 15 MB'}</small></span><ArrowUpRight size={15}/></button>
+            <label className="object-type-select"><span>TARGET TYPE</span><select value={objectType} disabled={phase === 'processing' || Boolean(activeJobId)} onChange={event => { setObjectType(event.target.value as 'person' | 'vehicle'); setObjectSearchResults([]); setObjectSearchError('') }}><option value="person">Person</option><option value="vehicle">Vehicle (car, bus or truck)</option></select></label>
           </div>
           {referenceImage && <div className="ready-hint"><CheckCircle2 size={15}/> Target reference is ready. Next, upload the footage you want Vision to search.</div>}
           <div className="object-search-note">Use a clear image showing the target prominently. Vision compares detected candidates against this reference. Visual similarity is not proof of identity.</div>
@@ -455,7 +455,7 @@ export default function App() {
             <div className="object-search-results-grid">{objectSearchResults.map((match, index) => {
               const matchedProfile = identityProfiles.find(profile => profile.tracking_id === match.tracking_id)
               const thumbnail = matchedProfile?.thumbnail_url || match.thumbnail_url
-              return <button type="button" className="object-search-result" key={match.tracking_id} onClick={() => { setSelectedIdentityTrackingId(match.tracking_id); setProfilesExpanded(true) }}>
+              return <button type="button" className="object-search-result" key={match.tracking_id} onClick={() => { setSelectedIdentityTrackingId(match.tracking_id); setProfilesExpanded(true); const player = videoRef.current; if (player) { player.currentTime = match.best_timestamp_seconds; void player.play().catch(() => undefined) } }}>
                 <div className="object-search-result-visual">
                   {thumbnail ? <img src={thumbnail} alt={match.object_id + ' matched appearance'}/> : <div className="identity-placeholder"><Fingerprint size={23}/><span>NO IMAGE</span></div>}
                   <span className="object-match-rank">#{index + 1}</span>
