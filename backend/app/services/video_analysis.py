@@ -113,27 +113,19 @@ def _minimum_profile_observations(target_guided: bool) -> int:
     return 1 if target_guided else MIN_TRACK_OBSERVATIONS
 
 
-def _rank_target_search_results(
+def _rank_target_candidate_scores(
     target_candidate_scores: dict[int, dict],
-    identity_profiles: list[dict],
-    target_type: str,
     track_id_map: dict[int, int] | None = None,
-) -> dict:
-    """Rank up to five canonical tracked objects, combining scores from merged tracklets."""
-    profiles_by_tracking_id = {
-        int(profile.get("tracking_id", -1)): profile
-        for profile in identity_profiles
-        if isinstance(profile, dict) and profile.get("tracking_id") is not None
-    }
-
-    # Detection-time scores use raw tracker IDs. Identity reconciliation may
-    # merge several tracklets into one canonical object ID before profiles are
-    # built, so remap and combine those observations before looking up profiles.
+    eligible_tracking_ids: set[int] | None = None,
+) -> list[dict]:
+    """Rank canonical target candidates from appearance scores without creating profiles."""
     canonical_scores: dict[int, dict] = {}
     mapping = track_id_map or {}
     for source_tracking_id, candidate in target_candidate_scores.items():
         source_id = int(source_tracking_id)
         tracking_id = int(mapping.get(source_id, source_id))
+        if eligible_tracking_ids is not None and tracking_id not in eligible_tracking_ids:
+            continue
         destination = canonical_scores.setdefault(
             tracking_id,
             {
@@ -159,43 +151,68 @@ def _rank_target_search_results(
             best_score = -1.0
         if best_score > destination["best_score"]:
             destination["best_score"] = best_score
-            destination["best_timestamp_seconds"] = float(
-                candidate.get("best_timestamp_seconds", 0.0)
-            )
-            destination["best_frame_number"] = int(
-                candidate.get("best_frame_number", 0)
-            )
+            destination["best_timestamp_seconds"] = float(candidate.get("best_timestamp_seconds", 0.0))
+            destination["best_frame_number"] = int(candidate.get("best_frame_number", 0))
 
     ranked = []
     for tracking_id, candidate in canonical_scores.items():
-        profile = profiles_by_tracking_id.get(tracking_id)
         scores = candidate["scores"]
-        if profile is None or not scores:
+        if not scores:
             continue
         strongest = sorted(scores, reverse=True)[:3]
         ranked.append({
             "tracking_id": tracking_id,
-            "object_id": profile.get("object_id") or f"OBJ-{tracking_id:04d}",
-            "class_name": profile.get("class_name", "object"),
-            "class_tracking_id": profile.get("class_tracking_id"),
-            "identity_status": profile.get("identity_status", "provisional"),
             "similarity_score": round(sum(strongest) / len(strongest), 4),
             "best_frame_score": round(float(candidate["best_score"]), 4),
             "best_timestamp_seconds": float(candidate["best_timestamp_seconds"]),
             "best_frame_number": int(candidate["best_frame_number"]),
             "sample_count": len(scores),
-            "thumbnail_url": profile.get("thumbnail_url"),
         })
     ranked.sort(key=lambda item: item["similarity_score"], reverse=True)
+    return ranked
+
+
+def _rank_target_search_results(
+    target_candidate_scores: dict[int, dict],
+    identity_profiles: list[dict],
+    target_type: str,
+    track_id_map: dict[int, int] | None = None,
+    eligible_tracking_ids: set[int] | None = None,
+) -> dict:
+    """Attach the five generated match profiles to the complete candidate ranking."""
+    profiles_by_tracking_id = {
+        int(profile.get("tracking_id", -1)): profile
+        for profile in identity_profiles
+        if isinstance(profile, dict) and profile.get("tracking_id") is not None
+    }
+    candidate_ranking = _rank_target_candidate_scores(
+        target_candidate_scores,
+        track_id_map=track_id_map,
+        eligible_tracking_ids=eligible_tracking_ids,
+    )
+
+    results = []
+    for candidate in candidate_ranking:
+        profile = profiles_by_tracking_id.get(int(candidate["tracking_id"]))
+        if profile is None:
+            continue
+        results.append({
+            **candidate,
+            "object_id": profile.get("object_id") or "OBJ-" + str(candidate["tracking_id"]).zfill(4),
+            "class_name": profile.get("class_name", "object"),
+            "class_tracking_id": profile.get("class_tracking_id"),
+            "identity_status": profile.get("identity_status", "provisional"),
+            "thumbnail_url": profile.get("thumbnail_url"),
+        })
+
     return {
         "object_type": target_type,
         "model": "Open Model Zoo OSNet appearance re-identification",
-        "candidate_count": len(ranked),
-        "results": ranked[:5],
+        "candidate_count": len(candidate_ranking),
+        "results": results[:5],
         "human_review_required": True,
         "message": "Candidates were compared with the reference during video analysis. Similarity scores are not proof of identity.",
     }
-
 
 def _run_job(job_id: str) -> None:
     with get_connection() as connection:
@@ -585,9 +602,28 @@ def _run_job_with_video(
                     remapped_rows,
                 )
 
-        # Profiles are per physical object, not per temporary ByteTrack ID.
+        # Generate detailed profiles only for the five highest-ranked matches to
+        # the selected target. Detection and tracking still cover eligible objects.
+        target_candidate_ranking = (
+            _rank_target_candidate_scores(
+                target_candidate_scores,
+                track_id_map=track_id_map,
+                eligible_tracking_ids=set(renderable_tracks),
+            )
+            if target_reference_vector is not None
+            else []
+        )
+        top_match_tracking_ids = {
+            int(candidate["tracking_id"])
+            for candidate in target_candidate_ranking[:5]
+        }
+        top_match_tracks = {
+            tracking_id: observations
+            for tracking_id, observations in renderable_tracks.items()
+            if tracking_id in top_match_tracking_ids
+        }
         identity_profiles = build_object_identity_profiles(
-            renderable_tracks,
+            top_match_tracks,
             fps=fps,
             frame_width=frame_width,
             frame_height=frame_height,
@@ -597,7 +633,7 @@ def _run_job_with_video(
         for profile in identity_profiles:
             tracking_id = int(profile["tracking_id"])
             thumbnail_path = identity_thumbnail_dir / f"{tracking_id}.jpg"
-            if save_track_thumbnail(capture, renderable_tracks[tracking_id], thumbnail_path):
+            if save_track_thumbnail(capture, top_match_tracks[tracking_id], thumbnail_path):
                 profile["thumbnail_url"] = f"/api/v1/videos/jobs/{job_id}/objects/{tracking_id}/thumbnail"
             else:
                 profile["thumbnail_url"] = None
@@ -709,6 +745,7 @@ def _run_job_with_video(
                 identity_profiles,
                 target_type or "person",
                 track_id_map=track_id_map,
+                eligible_tracking_ids=set(renderable_tracks),
             )
             if target_reference_vector is not None
             else None
