@@ -441,14 +441,15 @@ export default function App() {
           {objectSearchError && <div className="completion-note error-note"><AlertTriangle size={16}/>{objectSearchError}</div>}
           {!objectSearchLoading && !objectSearchError && !objectSearchResults.length && <div className="ready-hint"><Clock3 size={15}/> No matching appearances have been returned yet. Check the target reference and run the search again.</div>}
           {objectSearchResults.length > 0 && <div className="object-search-results">
-            <div className="object-search-results-heading"><strong>Top {objectSearchResults.length} matches</strong><span>Ranked by visual similarity · select a card to play its annotated clip</span></div>
-            <div className="object-search-results-grid">{objectSearchResults.map((match, index) => {
+            <div className="object-search-results-heading"><strong>{confirmedMatches.length} confirmed {confirmedMatches.length === 1 ? 'match' : 'matches'}</strong><span>Ranked by visual similarity · select a card to play its annotated clip</span></div>
+            {confirmedMatches.length > 0 ? <div className="object-search-results-grid">{confirmedMatches.map(match => {
               const matchedProfile = identityProfiles.find(profile => profile.tracking_id === match.tracking_id)
               const thumbnail = matchedProfile?.thumbnail_url || match.thumbnail_url
+              const rank = objectSearchResults.findIndex(result => result.tracking_id === match.tracking_id) + 1
               return <button type="button" className="object-search-result" key={match.tracking_id} onClick={() => { setSelectedIdentityTrackingId(match.tracking_id); setActiveMatchClip(match) }}>
                 <div className="object-search-result-visual">
-                  {thumbnail ? <img src={thumbnail} alt={match.object_id + ' matched appearance'}/> : <div className="identity-placeholder"><Fingerprint size={23}/><span>NO IMAGE</span></div>}
-                  <span className="object-match-rank">#{index + 1}</span>
+                  {thumbnail ? <img src={thumbnail} alt={match.object_id + ' confirmed matched appearance'}/> : <div className="identity-placeholder"><Fingerprint size={23}/><span>NO IMAGE</span></div>}
+                  <span className="object-match-rank">#{rank}</span>
                 </div>
                 <span className="object-search-result-copy">
                   <strong>{match.class_name.toUpperCase()} #{match.class_tracking_id}</strong>
@@ -456,20 +457,44 @@ export default function App() {
                   <small>Seen {formatTimestamp(match.best_timestamp_seconds)} · {Math.round(match.similarity_score * 100)}% similarity</small>
                 </span>
               </button>
-            })}</div>
+            })}</div> : <div className="ready-hint"><Clock3 size={15}/> No confirmed matches met the current verification criteria.</div>}
+            {possibleMatches.length > 0 && <button type="button" className="other-possible-toggle" aria-expanded={showOtherPossibleMatches} onClick={() => setShowOtherPossibleMatches(value => !value)}>
+              <span>{showOtherPossibleMatches ? 'Hide other possible matches' : 'Other possible matches'}</span>
+              <small>{possibleMatches.length}</small>
+              <ChevronDown size={14} className={showOtherPossibleMatches ? 'expanded' : ''}/>
+            </button>}
+            {showOtherPossibleMatches && possibleMatches.length > 0 && <div className="other-possible-section">
+              <div className="other-possible-heading">Other possible matches</div>
+              <div className="object-search-results-grid">{possibleMatches.map(match => {
+                const matchedProfile = identityProfiles.find(profile => profile.tracking_id === match.tracking_id)
+                const thumbnail = matchedProfile?.thumbnail_url || match.thumbnail_url
+                const rank = objectSearchResults.findIndex(result => result.tracking_id === match.tracking_id) + 1
+                return <button type="button" className="object-search-result" key={match.tracking_id} onClick={() => { setSelectedIdentityTrackingId(match.tracking_id); setActiveMatchClip(match) }}>
+                  <div className="object-search-result-visual">
+                    {thumbnail ? <img src={thumbnail} alt={match.object_id + ' possible matched appearance'}/> : <div className="identity-placeholder"><Fingerprint size={23}/><span>NO IMAGE</span></div>}
+                    <span className="object-match-rank">#{rank}</span>
+                  </div>
+                  <span className="object-search-result-copy">
+                    <strong>{match.class_name.toUpperCase()} #{match.class_tracking_id}</strong>
+                    <span>{match.object_id}</span>
+                    <small>Seen {formatTimestamp(match.best_timestamp_seconds)} · {Math.round(match.similarity_score * 100)}% similarity</small>
+                  </span>
+                </button>
+              })}</div>
+            </div>}
           </div>}
         </section>}
 
         {(analysis?.status === 'completed' || analysis?.status === 'partial') && <section className="panel identity-panel">
-          <div className="panel-heading"><div><div className="section-kicker">05 / MATCH PROFILES</div><h2>Top five match profiles</h2></div><span className="identity-count">{identityProfiles.length} of 5 matches</span></div>
-          {identityProfiles.length ? <>
-            <div className="identity-grid">{identityProfiles.map(profile => <button type="button" key={profile.tracking_id} className={selectedIdentity?.tracking_id === profile.tracking_id ? 'identity-card selected' : 'identity-card'} onClick={() => { setSelectedIdentityTrackingId(profile.tracking_id); const matchClip = objectSearchResults.find(result => result.tracking_id === profile.tracking_id); if (matchClip) setActiveMatchClip(matchClip) }}>
+          <div className="panel-heading"><div><div className="section-kicker">05 / MATCH PROFILES</div><h2>Confirmed match profiles</h2></div><span className="identity-count">{confirmedProfiles.length} confirmed</span></div>
+          {visibleProfiles.length ? <>
+            <div className="identity-grid">{visibleProfiles.map(profile => <button type="button" key={profile.tracking_id} className={selectedIdentity?.tracking_id === profile.tracking_id ? 'identity-card selected' : 'identity-card'} onClick={() => { setSelectedIdentityTrackingId(profile.tracking_id); const matchClip = objectSearchResults.find(result => result.tracking_id === profile.tracking_id); if (matchClip) setActiveMatchClip(matchClip) }}>
               {profile.thumbnail_url ? <img src={profile.thumbnail_url} alt={profile.class_name + ' ' + profile.class_tracking_id + ' best observed frame'}/> : <div className="identity-placeholder"><Fingerprint size={25}/><span>NO CLEAR CROP</span></div>}
-              <div className="identity-card-copy"><strong>{profile.class_name.toUpperCase()} #{profile.class_tracking_id}</strong><span>{profile.dominant_color === 'unclear' ? 'Color unclear' : profile.dominant_color} · {profile.relative_size_label}</span><small>First seen {formatTimestamp(profile.first_seen_seconds)}</small><small className={profile.identity_status === 'provisional' ? 'identity-status provisional' : 'identity-status'}>{profile.identity_status === 'provisional' ? 'POSSIBLE PROFILE' : 'CONFIRMED PROFILE'}</small></div>
+              <div className="identity-card-copy"><strong>{profile.class_name.toUpperCase()} #{profile.class_tracking_id}</strong><span>{profile.dominant_color === 'unclear' ? 'Color unclear' : profile.dominant_color} · {profile.relative_size_label}</span><small>First seen {formatTimestamp(profile.first_seen_seconds)}</small>{profile.identity_status === 'verified' && <small className="identity-status">CONFIRMED PROFILE</small>}</div>
               <ArrowUpRight size={15} className="identity-open-icon"/>
             </button>)}</div>
             {selectedIdentity && <div className="identity-detail">
-              <div className="identity-detail-heading"><div><div className="section-kicker">SELECTED MATCH PROFILE</div><h3>{selectedIdentity.object_id || ('OBJ-' + String(selectedIdentity.tracking_id).padStart(4, '0'))} · {selectedIdentity.class_name.toUpperCase()} #{selectedIdentity.class_tracking_id}</h3><p>{selectedIdentity.visual_summary}</p><small className={selectedIdentity.identity_status === 'provisional' ? 'identity-status provisional' : 'identity-status'}>{selectedIdentity.identity_status === 'provisional' ? 'POSSIBLE PROFILE' : 'CONFIRMED PROFILE'}</small></div></div>
+              <div className="identity-detail-heading"><div><div className="section-kicker">SELECTED MATCH PROFILE</div><h3>{selectedIdentity.object_id || ('OBJ-' + String(selectedIdentity.tracking_id).padStart(4, '0'))} · {selectedIdentity.class_name.toUpperCase()} #{selectedIdentity.class_tracking_id}</h3><p>{selectedIdentity.visual_summary}</p>{selectedIdentity.identity_status === 'verified' && <small className="identity-status">CONFIRMED PROFILE</small>}</div></div>
               <div className="identity-detail-grid">
                 <div className="identity-facts">
                   {(selectedIdentity.vehicle_make || selectedIdentity.vehicle_model) && <div className="identity-fact"><span>Vehicle make / model</span><strong>{[selectedIdentity.vehicle_make, selectedIdentity.vehicle_model].filter(Boolean).join(' ')}</strong></div>}
@@ -482,7 +507,7 @@ export default function App() {
               </div>
               <div className="identity-caveat"><strong>Review note</strong><span>Profiles are created only for the five highest-ranked matches to your selected target. Similar-looking objects may still be difficult to distinguish.</span></div>
             </div>}
-          </> : <div className="identity-empty"><Fingerprint size={22}/><strong>No top-five match profiles yet</strong><span>Vision creates profiles only for the highest-ranked candidates that match your selected target.</span></div>}
+          </> : <div className="identity-empty"><Fingerprint size={22}/><strong>No confirmed match profiles yet</strong><span>Confirmed profiles will appear here when the evidence meets the verification criteria. Use “Other possible matches” above to review less-certain candidates.</span></div>}
         </section>}
 
         <div className="bottom-grid match-activity-grid">
