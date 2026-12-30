@@ -529,6 +529,13 @@ def _run_job_with_video(
         rendered_frame_count = 0
         annotated_video_note: str | None = None
 
+        # Appearance Search should retain even a single clear target sighting.
+        # Such a one-frame profile remains provisional and requires human review;
+        # Behaviour Analysis keeps the normal multi-observation confirmation rule.
+        minimum_profile_observations = (
+            1 if target_reference_vector is not None else MIN_TRACK_OBSERVATIONS
+        )
+
         # Only confirmed tracklets are eligible for cross-fragment identity
         # matching. Appearance embeddings, camera-stabilised movement, temporal
         # continuity and class-family consistency decide whether they share an
@@ -536,7 +543,7 @@ def _run_job_with_video(
         confirmed_tracklets = filter_renderable_tracks(
             track_history,
             confidence_threshold=ANNOTATION_CONFIDENCE_THRESHOLD,
-            minimum_observations=MIN_TRACK_OBSERVATIONS,
+            minimum_observations=minimum_profile_observations,
         )
         (
             reconciled_tracks, track_id_map, identity_metadata,
@@ -545,7 +552,7 @@ def _run_job_with_video(
         renderable_tracks = filter_renderable_tracks(
             reconciled_tracks,
             confidence_threshold=ANNOTATION_CONFIDENCE_THRESHOLD,
-            minimum_observations=MIN_TRACK_OBSERVATIONS,
+            minimum_observations=minimum_profile_observations,
         )
         annotated_tracks = len(renderable_tracks)
 
