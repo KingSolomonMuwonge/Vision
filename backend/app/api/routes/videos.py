@@ -680,6 +680,76 @@ async def request_analysis(video_id: str) -> AnalysisJobRead:
     return _read_analysis_job(job_id)
 
 
+@router.post(
+    "/{video_id}/target-analysis",
+    response_model=AnalysisJobRead,
+    status_code=status.HTTP_202_ACCEPTED,
+)
+async def request_target_analysis(
+    video_id: str,
+    target_image: UploadFile = File(...),
+    object_type: str = Form("person"),
+) -> AnalysisJobRead:
+    """Queue video analysis with a reference image available to the worker from frame one."""
+    selected_type = object_type.strip().casefold()
+    if selected_type not in {"person", "vehicle"}:
+        raise HTTPException(status_code=422, detail="Choose either Person or Vehicle.")
+    if target_image.content_type and not target_image.content_type.startswith("image/"):
+        raise HTTPException(status_code=415, detail="Upload a reference image, not a video or document.")
+    image_bytes = await target_image.read(MAX_OBJECT_REFERENCE_IMAGE_BYTES + 1)
+    await target_image.close()
+    if not image_bytes:
+        raise HTTPException(status_code=400, detail="The reference image is empty.")
+    if len(image_bytes) > MAX_OBJECT_REFERENCE_IMAGE_BYTES:
+        raise HTTPException(status_code=413, detail="The reference image must be 15 MB or smaller.")
+    decoded = cv2.imdecode(np.frombuffer(image_bytes, dtype=np.uint8), cv2.IMREAD_COLOR)
+    if decoded is None or decoded.size == 0:
+        raise HTTPException(status_code=415, detail="The reference file is not a supported image. Use JPG, PNG or WEBP.")
+    height, width = decoded.shape[:2]
+    if min(height, width) < 20 or max(height, width) > 8192:
+        raise HTTPException(status_code=422, detail="The reference image dimensions are not suitable. Use a clear image at least 20 pixels wide and high.")
+    if not worker_is_running():
+        raise HTTPException(status_code=503, detail="The analysis worker is starting. Please retry shortly.")
+    if count_active_analysis_jobs() >= MAX_ACTIVE_ANALYSIS_JOBS:
+        raise HTTPException(status_code=429, detail="Vision is at its analysis capacity. Try again when a current job finishes.", headers={"Retry-After": "30"})
+    job_id = str(uuid4())
+    reference_dir = DATA_DIR / "analysis" / "target-references"
+    reference_dir.mkdir(parents=True, exist_ok=True)
+    reference_path = reference_dir / (job_id + ".jpg")
+    if not cv2.imwrite(str(reference_path), decoded):
+        raise HTTPException(status_code=500, detail="Vision could not save the target reference for analysis.")
+    try:
+        with get_connection() as connection:
+            video = connection.execute("SELECT id FROM videos WHERE id = ?", (video_id,)).fetchone()
+            if video is None:
+                raise HTTPException(status_code=404, detail="Video not found")
+            created_at = _utc_now().isoformat()
+            message = "Target reference saved. Target-guided video analysis is queued."
+            target_config = {"target_search": {"object_type": selected_type, "reference_path": str(reference_path)}}
+            connection.execute(
+                """INSERT INTO analysis_jobs
+                   (id, video_id, status, created_at, progress, message, summary_json)
+                   VALUES (?, ?, ?, ?, ?, ?, ?)""",
+                (job_id, video_id, "queued", created_at, 0.0, message, json.dumps(target_config)),
+            )
+        if not await enqueue_analysis_job(job_id):
+            with get_connection() as connection:
+                connection.execute(
+                    """UPDATE analysis_jobs SET status = "failed",
+                       message = "The analysis queue is unavailable. Please retry.",
+                       error = "Could not enqueue the target-guided analysis job.", completed_at = ?
+                       WHERE id = ?""",
+                    (_utc_now().isoformat(), job_id),
+                )
+            reference_path.unlink(missing_ok=True)
+            raise HTTPException(status_code=503, detail="The analysis queue is full. Please retry shortly.")
+    except Exception:
+        if reference_path.exists():
+            reference_path.unlink(missing_ok=True)
+        raise
+    return _read_analysis_job(job_id)
+
+
 @router.get("/jobs/latest", response_model=AnalysisJobRead)
 async def get_latest_analysis_job() -> AnalysisJobRead:
     """Restore the most recently created analysis after a browser refresh."""
