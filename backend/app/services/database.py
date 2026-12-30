@@ -466,7 +466,7 @@ def cleanup_expired_analysis_jobs(
                       annotated_video_path, summary_json
                FROM analysis_jobs
                WHERE status IN ('completed', 'partial', 'failed')
-                 AND created_at < ?
+                 AND COALESCE(completed_at, created_at) < ?
                ORDER BY created_at ASC
                LIMIT ?""",
             (cutoff, batch_limit),
@@ -583,7 +583,7 @@ def cleanup_expired_analysis_jobs(
                 """DELETE FROM analysis_jobs
                    WHERE id = ?
                      AND status IN ('completed', 'partial', 'failed')
-                     AND created_at < ?""",
+                     AND COALESCE(completed_at, created_at) < ?""",
                 (job_id, cutoff),
             )
             if cursor.rowcount:
