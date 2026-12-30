@@ -1,7 +1,7 @@
 """Regression tests for target-guided candidate ranking."""
 import unittest
 
-from app.services.video_analysis import _rank_target_search_results
+from app.services.video_analysis import _rank_target_search_results, _target_allowed_classes
 
 
 class TargetGuidedRankingTests(unittest.TestCase):
@@ -39,6 +39,47 @@ class TargetGuidedRankingTests(unittest.TestCase):
 
         self.assertEqual(result["candidate_count"], 1)
         self.assertEqual([item["tracking_id"] for item in result["results"]], [2])
+
+    def test_combines_scores_for_tracklets_merged_into_one_canonical_object(self):
+        scores = {
+            10: {
+                "scores": [0.60, 0.95],
+                "best_score": 0.95,
+                "best_timestamp_seconds": 4.2,
+                "best_frame_number": 105,
+            },
+            22: {
+                "scores": [0.90, 0.85],
+                "best_score": 0.90,
+                "best_timestamp_seconds": 8.0,
+                "best_frame_number": 200,
+            },
+        }
+        profiles = [
+            {"tracking_id": 10, "object_id": "OBJ-0001", "class_name": "car"},
+        ]
+
+        result = _rank_target_search_results(
+            scores,
+            profiles,
+            "vehicle",
+            track_id_map={10: 10, 22: 10},
+        )
+
+        self.assertEqual(result["candidate_count"], 1)
+        self.assertEqual(len(result["results"]), 1)
+        match = result["results"][0]
+        self.assertEqual(match["tracking_id"], 10)
+        self.assertEqual(match["sample_count"], 4)
+        self.assertAlmostEqual(match["similarity_score"], (0.95 + 0.90 + 0.85) / 3, places=4)
+        self.assertEqual(match["best_timestamp_seconds"], 4.2)
+        self.assertEqual(match["best_frame_number"], 105)
+
+    def test_target_type_selects_only_its_supported_detector_classes(self):
+        self.assertEqual(_target_allowed_classes("person"), {"person"})
+        self.assertEqual(_target_allowed_classes("PERSON"), {"person"})
+        self.assertEqual(_target_allowed_classes("vehicle"), {"car", "bus", "truck"})
+        self.assertEqual(_target_allowed_classes("unknown"), set())
 
     def test_returns_no_more_than_five_distinct_tracks(self):
         scores = {
