@@ -45,7 +45,6 @@ export default function App() {
   const [dragging, setDragging] = useState(false)
   const [previewOpen, setPreviewOpen] = useState(false)
   const [selectedIdentityTrackingId, setSelectedIdentityTrackingId] = useState<number | null>(null)
-  const [profilesExpanded, setProfilesExpanded] = useState(false)
   const [referenceImage, setReferenceImage] = useState<File | null>(null)
   const [objectType, setObjectType] = useState<'person' | 'vehicle'>('person')
   const [objectSearchLoading, setObjectSearchLoading] = useState(false)
@@ -137,7 +136,7 @@ export default function App() {
         : []
       const topMatches = matches.slice().sort((a, b) => b.similarity_score - a.similarity_score).slice(0, 5)
       setObjectSearchResults(topMatches)
-      if (topMatches.length) { setSelectedIdentityTrackingId(topMatches[0].tracking_id); setProfilesExpanded(true) }
+      if (topMatches.length) setSelectedIdentityTrackingId(topMatches[0].tracking_id)
       if (!matches.length) setObjectSearchError('No appearance candidates could be generated for this target in the analysed video.')
     } catch (error) {
       setObjectSearchError(error instanceof Error ? error.message : 'Targeted appearance search failed.')
@@ -158,7 +157,7 @@ export default function App() {
     stopPolling()
     clearActiveJob()
     if (preview) URL.revokeObjectURL(preview)
-    setFile(picked); setPreview(URL.createObjectURL(picked)); setPhase('ready'); setProgress(0); setApiError(''); setApiMessage(''); setAnalysis(null); setSelectedIdentityTrackingId(null); setProfilesExpanded(false); setObjectSearchResults([]); setObjectSearchError('')
+    setFile(picked); setPreview(URL.createObjectURL(picked)); setPhase('ready'); setProgress(0); setApiError(''); setApiMessage(''); setAnalysis(null); setSelectedIdentityTrackingId(null); setObjectSearchResults([]); setObjectSearchError('')
   }
   const pollAnalysis = async (jobId: string, runId: number) => {
     let consecutiveErrors = 0
@@ -375,7 +374,7 @@ export default function App() {
     }
   }
 
-  const reset = () => { stopPolling(); clearActiveJob(); window.localStorage.removeItem('vision_latest_job_id'); if (preview) URL.revokeObjectURL(preview); setFile(null); setPreview(''); setPhase('idle'); setProgress(0); setApiMessage(''); setApiError(''); setAnalysis(null); setSelectedIdentityTrackingId(null); setProfilesExpanded(false); setReferenceImage(null); setObjectSearchResults([]); setObjectSearchError(''); if (referenceImageInputRef.current) referenceImageInputRef.current.value = ''; if (inputRef.current) inputRef.current.value = '' }
+  const reset = () => { stopPolling(); clearActiveJob(); window.localStorage.removeItem('vision_latest_job_id'); if (preview) URL.revokeObjectURL(preview); setFile(null); setPreview(''); setPhase('idle'); setProgress(0); setApiMessage(''); setApiError(''); setAnalysis(null); setSelectedIdentityTrackingId(null); setReferenceImage(null); setObjectSearchResults([]); setObjectSearchError(''); if (referenceImageInputRef.current) referenceImageInputRef.current.value = ''; if (inputRef.current) inputRef.current.value = '' }
 
   return <div className="app-shell" data-theme={theme}>
     <aside className="sidebar">
@@ -407,7 +406,7 @@ export default function App() {
         {activeWorkspace === 'appearance' ? <>
         <section className="page-heading"><div><div className="eyebrow"><span className="eyebrow-line"/> APPEARANCE SEARCH</div><h1>Appearance Search</h1><p>Find a particular person or object by visual appearance in selected footage.</p></div><div className="heading-meta"><span className="live-indicator"/> PRIVATE WORKSPACE</div></section>
 
-        <div className="notice"><div className="notice-icon"><Activity size={17}/></div><div><strong>Ready to analyse your video</strong><span>Vision finds visible objects, follows their movement and creates profiles you can review or search.</span></div><button aria-label="Dismiss notice"><X size={16}/></button></div>
+        <div className="notice"><div className="notice-icon"><Activity size={17}/></div><div><strong>Ready to analyse your video</strong><span>Vision detects and tracks objects, then creates detailed profiles only for the five strongest matches to your selected target.</span></div><button aria-label="Dismiss notice"><X size={16}/></button></div>
 
         <section className="panel object-search-panel target-first-panel">
           <div className="panel-heading"><div><div className="section-kicker">01 / SEARCH TARGET</div><h2>What are you looking for?</h2></div><span className="sample-label">DEFINE TARGET FIRST</span></div>
@@ -455,7 +454,7 @@ export default function App() {
             <div className="object-search-results-grid">{objectSearchResults.map((match, index) => {
               const matchedProfile = identityProfiles.find(profile => profile.tracking_id === match.tracking_id)
               const thumbnail = matchedProfile?.thumbnail_url || match.thumbnail_url
-              return <button type="button" className="object-search-result" key={match.tracking_id} onClick={() => { setSelectedIdentityTrackingId(match.tracking_id); setProfilesExpanded(true); const player = videoRef.current; if (player) { player.currentTime = match.best_timestamp_seconds; void player.play().catch(() => undefined) } }}>
+              return <button type="button" className="object-search-result" key={match.tracking_id} onClick={() => { setSelectedIdentityTrackingId(match.tracking_id); const player = videoRef.current; if (player) { player.currentTime = match.best_timestamp_seconds; void player.play().catch(() => undefined) } }}>
                 <div className="object-search-result-visual">
                   {thumbnail ? <img src={thumbnail} alt={match.object_id + ' matched appearance'}/> : <div className="identity-placeholder"><Fingerprint size={23}/><span>NO IMAGE</span></div>}
                   <span className="object-match-rank">#{index + 1}</span>
@@ -471,16 +470,15 @@ export default function App() {
         </section>}
 
         {(analysis?.status === 'completed' || analysis?.status === 'partial') && <section className="panel identity-panel">
-          <div className="panel-heading"><div><div className="section-kicker">04 / OBJECT REGISTER</div><h2>Object register</h2></div><div className="identity-actions"><span className="identity-count">{identityProfiles.length} objects found</span><button type="button" className="all-profiles-button" onClick={() => setProfilesExpanded(value => !value)} aria-expanded={profilesExpanded}><Fingerprint size={14}/>{profilesExpanded ? 'Hide profiles' : 'Open all profiles'}<ChevronDown size={14} className={profilesExpanded ? 'rotated' : ''}/></button></div></div>
+          <div className="panel-heading"><div><div className="section-kicker">05 / MATCH PROFILES</div><h2>Top five match profiles</h2></div><span className="identity-count">{identityProfiles.length} of 5 matches</span></div>
           {identityProfiles.length ? <>
-            {profilesExpanded && <>
             <div className="identity-grid">{identityProfiles.map(profile => <button type="button" key={profile.tracking_id} className={selectedIdentity?.tracking_id === profile.tracking_id ? 'identity-card selected' : 'identity-card'} onClick={() => setSelectedIdentityTrackingId(profile.tracking_id)}>
               {profile.thumbnail_url ? <img src={profile.thumbnail_url} alt={profile.class_name + ' ' + profile.class_tracking_id + ' best observed frame'}/> : <div className="identity-placeholder"><Fingerprint size={25}/><span>NO CLEAR CROP</span></div>}
               <div className="identity-card-copy"><strong>{profile.class_name.toUpperCase()} #{profile.class_tracking_id}</strong><span>{profile.dominant_color === 'unclear' ? 'Color unclear' : profile.dominant_color} · {profile.relative_size_label}</span><small>First seen {formatTimestamp(profile.first_seen_seconds)}</small><small className={profile.identity_status === 'provisional' ? 'identity-status provisional' : 'identity-status'}>{profile.identity_status === 'provisional' ? 'POSSIBLE PROFILE' : 'CONFIRMED PROFILE'}</small></div>
               <ArrowUpRight size={15} className="identity-open-icon"/>
             </button>)}</div>
             {selectedIdentity && <div className="identity-detail">
-              <div className="identity-detail-heading"><div><div className="section-kicker">SELECTED OBJECT PROFILE</div><h3>{selectedIdentity.object_id || ('OBJ-' + String(selectedIdentity.tracking_id).padStart(4, '0'))} · {selectedIdentity.class_name.toUpperCase()} #{selectedIdentity.class_tracking_id}</h3><p>{selectedIdentity.visual_summary}</p><small className={selectedIdentity.identity_status === 'provisional' ? 'identity-status provisional' : 'identity-status'}>{selectedIdentity.identity_status === 'provisional' ? 'POSSIBLE PROFILE' : 'CONFIRMED PROFILE'}</small></div></div>
+              <div className="identity-detail-heading"><div><div className="section-kicker">SELECTED MATCH PROFILE</div><h3>{selectedIdentity.object_id || ('OBJ-' + String(selectedIdentity.tracking_id).padStart(4, '0'))} · {selectedIdentity.class_name.toUpperCase()} #{selectedIdentity.class_tracking_id}</h3><p>{selectedIdentity.visual_summary}</p><small className={selectedIdentity.identity_status === 'provisional' ? 'identity-status provisional' : 'identity-status'}>{selectedIdentity.identity_status === 'provisional' ? 'POSSIBLE PROFILE' : 'CONFIRMED PROFILE'}</small></div></div>
               <div className="identity-detail-grid">
                 <div className="identity-facts">
                   {(selectedIdentity.vehicle_make || selectedIdentity.vehicle_model) && <div className="identity-fact"><span>Vehicle make / model</span><strong>{[selectedIdentity.vehicle_make, selectedIdentity.vehicle_model].filter(Boolean).join(' ')}</strong></div>}
@@ -491,10 +489,9 @@ export default function App() {
                 </div>
                 <div className="identity-route"><div className="section-kicker">MOVEMENT THROUGH CAMERA VIEW</div><svg viewBox="0 0 100 100" role="img" aria-label="Object centre-position trail within the video frame"><rect x="1" y="1" width="98" height="98" rx="5"/><polyline points={selectedIdentity.path.map(point => (point.x * 100) + ',' + (point.y * 100)).join(' ')}/>{selectedIdentity.path.length > 0 && <><circle cx={selectedIdentity.path[0].x * 100} cy={selectedIdentity.path[0].y * 100} r="2.7" className="route-start"/><circle cx={selectedIdentity.path[selectedIdentity.path.length - 1].x * 100} cy={selectedIdentity.path[selectedIdentity.path.length - 1].y * 100} r="2.7" className="route-end"/></>}</svg><div className="route-legend"><span>START</span><span>Movement path</span><span>END</span></div><p>Approximate movement within the camera view.</p></div>
               </div>
-              <div className="identity-caveat"><strong>Review note</strong><span>Profiles are based on visible appearance in this video. Similar-looking objects may be difficult to distinguish.</span></div>
+              <div className="identity-caveat"><strong>Review note</strong><span>Profiles are created only for the five highest-ranked matches to your selected target. Similar-looking objects may still be difficult to distinguish.</span></div>
             </div>}
-            </>}
-          </> : <div className="identity-empty"><Fingerprint size={22}/><strong>No clear object profiles found</strong><span>Try a video with objects that are more visible or appear for longer.</span></div>}
+          </> : <div className="identity-empty"><Fingerprint size={22}/><strong>No top-five match profiles yet</strong><span>Vision creates profiles only for the highest-ranked candidates that match your selected target.</span></div>}
         </section>}
 
         <div className="bottom-grid"><section className="panel timeline-panel"><div className="panel-heading"><div><div className="section-kicker">06 / EVENT ACTIVITY</div><h2>Object activity</h2></div><span className="muted-label">RECORDED SIGHTINGS</span></div>{analysis?.detections?.length ? <div className="detection-list">{analysis.detections.slice(0, 14).map((item, index) => <div className="detection-row" key={item.frame_number + '-' + index}><div><strong>{item.class_name.toUpperCase()} #{item.class_tracking_id ?? item.tracking_id ?? '—'}</strong><small>Seen at {formatTimestamp(item.timestamp_seconds)}</small></div></div>)}{analysis.detections.length > 14 && <small className="detection-footnote">Showing the first 14 object sightings.</small>}</div> : <div className="empty-state"><div className="empty-icon"><Activity size={22}/></div><strong>{analysis?.status === 'completed' || analysis?.status === 'partial' ? 'No objects detected' : 'No detections yet'}</strong><span>{analysis?.status === 'completed' || analysis?.status === 'partial' ? 'No clear objects were found in this video.' : 'Detected objects and their timestamps will appear here after a video is analysed.'}</span></div>}</section><section className="panel report-panel"><div className="panel-heading"><div><div className="section-kicker">05 / VIDEO OUTPUT</div><h2>Annotated video</h2></div><Shield size={18} className="report-shield"/></div><div className={`report-empty ${analysis?.annotated_video_url ? 'has-annotated-video' : ''}`}>{analysis?.annotated_video_url ? <div className="annotated-video-block"><video ref={annotatedVideoRef} className="annotated-video-player" src={analysis.annotated_video_url} controls playsInline preload="metadata"/><div className="annotated-video-toolbar"><span><Video size={13}/> COMPLETE CLIP · TRACKED OBJECTS</span><button type="button" onClick={() => { const player = annotatedVideoRef.current; if (player?.requestFullscreen) void player.requestFullscreen().catch(() => undefined) }}><Expand size={13}/> Full screen</button><a href={analysis.annotated_video_download_url || analysis.annotated_video_url} download><ArrowUpRight size={13}/> Download MP4</a></div></div> : analysis?.preview_url ? <button type="button" className="detection-preview-trigger" onClick={() => setPreviewOpen(true)} aria-label="View annotated detection frame full screen"><img className="detection-preview" src={analysis.preview_url} alt="Annotated object-detection frame"/><span><Expand size={13}/> View full screen</span></button> : <div className="report-orbit"><ShieldAlert size={25}/></div>}<strong>{analysis?.annotated_video_url ? 'Full annotated video' : analysis?.preview_url ? 'Annotated detection frame' : 'Annotated video not ready'}</strong><p>{analysis?.annotated_video_url ? 'Watch detected objects and their tracking boxes as they move through the video.' : 'The annotated video will appear here after analysis.'}</p>{analysis?.summary?.annotated_video_warning && <p className="detection-footnote">Annotated video unavailable: {analysis.summary.annotated_video_warning}</p>}{!analysis?.annotated_video_url && analysis && ['completed', 'partial'].includes(analysis.status) && <button type="button" className="analyze-button" disabled={phase === 'processing'} onClick={renderAnnotatedVideo}><Video size={16}/>{phase === 'processing' ? 'Rendering annotated video...' : 'Generate annotated video'}<ArrowUpRight size={16}/></button>}{analysis?.summary?.annotated_video_note && <p className="detection-footnote">{analysis.summary.annotated_video_note}</p>}{analysis?.summary?.warning && <p className="detection-footnote">{analysis.summary.warning}</p>}{classCounts.slice(0, 6).map(([name, count]) => <span className="class-count" key={name}>{name}: {count}</span>)}<span>Review important matches before drawing conclusions.</span></div></section></div>
