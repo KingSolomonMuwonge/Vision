@@ -15,7 +15,7 @@ type AnalysisJob = {
   processed_frames: number; total_frames: number; detection_count: number;
   duration_seconds?: number | null; model_name?: string | null; error?: string | null;
   preview_url?: string | null; annotated_video_url?: string | null; annotated_video_download_url?: string | null; detections_truncated?: boolean;
-  summary?: { frames_analyzed: number; total_detections: number; objects_by_class: Record<string, number>; tracked_entities?: number; tracking_model?: string; annotated_video_frames?: number; annotated_tracks?: number; annotation_confidence_threshold?: number; annotation_visible_confidence_threshold?: number; annotation_min_observations?: number; annotated_video_warning?: string | null; annotated_video_note?: string | null; raw_tracker_ids?: number; merged_track_fragments?: number; identity_engine?: string; identity_registry?: { mode?: string; profiles_created?: number; tracklets_compared?: number; matched_tracklets?: number; provisional_profiles?: number }; vehicle_recognition?: { name?: string; status?: string; load_attempted?: boolean; download_checksum_verified?: boolean; model_loaded?: boolean; inference_success_rate?: number; inferences?: number; inference_failures?: number; last_inference_error?: string | null; error?: string | null; sampled_vehicle_crops?: number; plate_ocr_enabled?: boolean; note?: string }; camera_motion_compensation?: { accepted_transforms?: number; last_inlier_ratio?: number }; reidentification_models?: { loaded_models?: string[]; unavailable_models?: Record<string, string> }; model: string; sampling_interval_seconds: number; warning?: string | null } | null;
+  summary?: { frames_analyzed: number; total_detections: number; objects_by_class: Record<string, number>; tracked_entities?: number; tracking_model?: string; annotated_video_frames?: number; annotated_tracks?: number; annotation_confidence_threshold?: number; annotation_visible_confidence_threshold?: number; annotation_min_observations?: number; annotated_video_warning?: string | null; annotated_video_note?: string | null; raw_tracker_ids?: number; merged_track_fragments?: number; identity_engine?: string; target_search?: { object_type: string; candidate_count: number; results: ObjectSearchResult[]; message?: string; human_review_required?: boolean } | null; identity_registry?: { mode?: string; profiles_created?: number; tracklets_compared?: number; matched_tracklets?: number; provisional_profiles?: number }; vehicle_recognition?: { name?: string; status?: string; load_attempted?: boolean; download_checksum_verified?: boolean; model_loaded?: boolean; inference_success_rate?: number; inferences?: number; inference_failures?: number; last_inference_error?: string | null; error?: string | null; sampled_vehicle_crops?: number; plate_ocr_enabled?: boolean; note?: string }; camera_motion_compensation?: { accepted_transforms?: number; last_inlier_ratio?: number }; reidentification_models?: { loaded_models?: string[]; unavailable_models?: Record<string, string> }; model: string; sampling_interval_seconds: number; warning?: string | null } | null;
   detections: DetectionItem[]; object_profiles?: ObjectIdentity[]
 }
 const API_BASE = ''
@@ -129,13 +129,12 @@ export default function App() {
     setObjectSearchError('')
     setObjectSearchResults([])
     try {
-      const body = new FormData()
-      body.append('target_image', referenceImage)
-      body.append('object_type', objectType)
-      const response = await fetch(API_BASE + '/api/v1/videos/jobs/' + encodeURIComponent(jobId) + '/object-search', { method: 'POST', body })
+      const response = await fetch(API_BASE + '/api/v1/videos/jobs/' + encodeURIComponent(jobId))
       const payload = await response.json().catch(() => ({}))
-      if (!response.ok) throw new Error(payload.detail || 'Vision could not search for that target in this video.')
-      const matches = Array.isArray(payload.results) ? payload.results as ObjectSearchResult[] : []
+      if (!response.ok) throw new Error(payload.detail || 'Vision could not retrieve the target-guided search results.')
+      const matches = Array.isArray(payload.summary?.target_search?.results)
+        ? payload.summary.target_search.results as ObjectSearchResult[]
+        : []
       const topMatches = matches.slice().sort((a, b) => b.similarity_score - a.similarity_score).slice(0, 5)
       setObjectSearchResults(topMatches)
       if (topMatches.length) { setSelectedIdentityTrackingId(topMatches[0].tracking_id); setProfilesExpanded(true) }
@@ -338,7 +337,14 @@ export default function App() {
       setProgress(current => Math.max(current, 50))
       setApiMessage('Video received. Creating the object-detection job...')
 
-      const analysisResponse = await fetch(API_BASE + '/api/v1/videos/' + encodeURIComponent(uploaded.id) + '/analysis', { method: 'POST', signal: uploadController.signal })
+      setApiMessage('Reference received. Starting target-guided video analysis...')
+      const targetBody = new FormData()
+      targetBody.append('target_image', referenceImage as File)
+      targetBody.append('object_type', objectType)
+      const analysisResponse = await fetch(
+        API_BASE + '/api/v1/videos/' + encodeURIComponent(uploaded.id) + '/target-analysis',
+        { method: 'POST', body: targetBody, signal: uploadController.signal }
+      )
       if (!analysisResponse.ok) {
         const detail = await analysisResponse.json().catch(() => ({}))
         throw new Error(detail.detail || 'Could not create analysis job (' + analysisResponse.status + ').')
