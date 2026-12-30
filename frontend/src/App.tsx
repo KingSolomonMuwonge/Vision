@@ -51,6 +51,7 @@ export default function App() {
   const [objectSearchLoading, setObjectSearchLoading] = useState(false)
   const [objectSearchError, setObjectSearchError] = useState('')
   const [objectSearchResults, setObjectSearchResults] = useState<ObjectSearchResult[]>([])
+  const [showOtherPossibleMatches, setShowOtherPossibleMatches] = useState(false)
   const inputRef = useRef<HTMLInputElement>(null)
   const referenceImageInputRef = useRef<HTMLInputElement>(null)
   const videoRef = useRef<HTMLVideoElement>(null)
@@ -60,7 +61,12 @@ export default function App() {
   const uploadAbortRef = useRef<AbortController | null>(null)
   const classCounts = Object.entries(analysis?.summary?.objects_by_class || {}).sort((a, b) => b[1] - a[1])
   const identityProfiles = analysis?.object_profiles || []
-  const selectedIdentity = identityProfiles.find(item => item.tracking_id === selectedIdentityTrackingId) || identityProfiles[0]
+  const confirmedProfiles = identityProfiles.filter(profile => profile.identity_status === 'verified')
+  const possibleProfiles = identityProfiles.filter(profile => profile.identity_status !== 'verified')
+  const confirmedMatches = objectSearchResults.filter(match => match.identity_status === 'verified')
+  const possibleMatches = objectSearchResults.filter(match => match.identity_status !== 'verified')
+  const visibleProfiles = showOtherPossibleMatches ? [...confirmedProfiles, ...possibleProfiles] : confirmedProfiles
+  const selectedIdentity = visibleProfiles.find(item => item.tracking_id === selectedIdentityTrackingId) || visibleProfiles[0]
 
   useEffect(() => {
     try { window.localStorage.setItem('vision_active_workspace', activeWorkspace) } catch { /* Workspace remains active for this session. */ }
@@ -133,6 +139,7 @@ export default function App() {
     if (picked.size > 15 * 1024 * 1024) { alert('The reference image must be 15 MB or smaller.'); return }
     setReferenceImage(picked)
     setObjectSearchResults([])
+    setShowOtherPossibleMatches(false)
     setActiveMatchClip(null)
     setObjectSearchError('')
   }
@@ -141,6 +148,7 @@ export default function App() {
     if (!referenceImage || objectSearchLoading) return
     setObjectSearchLoading(true)
     setObjectSearchError('')
+    setShowOtherPossibleMatches(false)
     setObjectSearchResults([])
     try {
       const response = await fetch(API_BASE + '/api/v1/videos/jobs/' + encodeURIComponent(jobId))
@@ -151,7 +159,8 @@ export default function App() {
         : []
       const topMatches = matches.slice().sort((a, b) => b.similarity_score - a.similarity_score).slice(0, 5)
       setObjectSearchResults(topMatches)
-      if (topMatches.length) setSelectedIdentityTrackingId(topMatches[0].tracking_id)
+      const firstConfirmed = topMatches.find(match => match.identity_status === 'verified')
+      setSelectedIdentityTrackingId(firstConfirmed?.tracking_id ?? null)
       if (!matches.length) setObjectSearchError('No appearance candidates could be generated for this target in the analysed video.')
     } catch (error) {
       setObjectSearchError(error instanceof Error ? error.message : 'Targeted appearance search failed.')
@@ -172,7 +181,7 @@ export default function App() {
     stopPolling()
     clearActiveJob()
     if (preview) URL.revokeObjectURL(preview)
-    setFile(picked); setPreview(URL.createObjectURL(picked)); setPhase('ready'); setProgress(0); setApiError(''); setApiMessage(''); setAnalysis(null); setSelectedIdentityTrackingId(null); setActiveMatchClip(null); setObjectSearchResults([]); setObjectSearchError('')
+    setFile(picked); setPreview(URL.createObjectURL(picked)); setPhase('ready'); setProgress(0); setApiError(''); setApiMessage(''); setAnalysis(null); setSelectedIdentityTrackingId(null); setActiveMatchClip(null); setObjectSearchResults([]); setShowOtherPossibleMatches(false); setObjectSearchError('')
   }
   const pollAnalysis = async (jobId: string, runId: number) => {
     let consecutiveErrors = 0
