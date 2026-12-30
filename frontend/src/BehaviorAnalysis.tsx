@@ -314,7 +314,7 @@ export default function BehaviorAnalysisWorkspace() {
           <div className="panel-heading"><div><div className="section-kicker">04 / EVENT TIMELINE</div><h2>Observed activity</h2></div><span className="muted-label">{events.length} OBSERVATIONS</span></div>
           {events.length ? <div className="behavior-event-list">{events.map(event=><article className="behavior-event" key={event.id}>
             <div className="behavior-event-time">{formatTime(event.time_seconds)}{event.end_seconds>event.time_seconds+0.5?' – '+formatTime(event.end_seconds):''}</div>
-            <div className="behavior-event-copy"><div><strong>{event.title}</strong><span className={'behavior-event-type '+event.category}>{event.category.replaceAll('_',' ')}</span></div><p>{event.description}</p><small>{event.tracking_id ? 'Track #'+event.tracking_id+' · ' : ''}{event.observation_count} sampled observations</small></div>
+            <div className="behavior-event-copy"><div><strong>{event.title}</strong><span className={'behavior-event-type '+event.category}>{event.category.replace(/_/g,' ')}</span></div><p>{event.description}</p><small>{event.tracking_id ? 'Track #'+event.tracking_id+' · ' : ''}{event.observation_count} sampled observations</small></div>
           </article>)}</div> : <div className="empty-state"><div className="empty-icon"><Activity size={22}/></div><strong>No notable movement patterns were flagged</strong><span>Vision did not find enough evidence for the current movement, extended-presence or group-presence rules in this clip.</span></div>}
         </section>
 
