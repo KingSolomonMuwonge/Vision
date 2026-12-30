@@ -1,6 +1,7 @@
 """Regression tests for target-guided candidate ranking."""
 import unittest
 
+from app.services.annotated_video import MIN_TRACK_OBSERVATIONS
 from app.services.video_analysis import (
     _minimum_profile_observations,
     _rank_target_search_results,
@@ -83,7 +84,7 @@ class TargetGuidedRankingTests(unittest.TestCase):
         self.assertEqual(_minimum_profile_observations(True), 1)
         self.assertEqual(
             _minimum_profile_observations(False),
-            __import__("app.services.annotated_video", fromlist=["MIN_TRACK_OBSERVATIONS"]).MIN_TRACK_OBSERVATIONS,
+            MIN_TRACK_OBSERVATIONS,
         )
 
     def test_target_type_selects_only_its_supported_detector_classes(self):
