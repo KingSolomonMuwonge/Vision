@@ -253,6 +253,7 @@ def render_annotated_video(
     start_frame: int = 0,
     end_frame: int | None = None,
     overlay_label: str | None = None,
+    preserve_class_tracking_ids: bool = False,
 ) -> tuple[Path, int, str | None]:
     """Stream an annotated full video or a bounded match clip directly to FFmpeg."""
     ffmpeg = shutil.which("ffmpeg")
@@ -284,11 +285,27 @@ def render_annotated_video(
         if not ok or first_frame is None:
             raise RuntimeError("No readable frames were available for annotated-video rendering.")
 
+        source_class_tracking_ids = {
+            int(track_id): next(
+                (
+                    int(item["class_tracking_id"])
+                    for item in observations
+                    if item.get("class_tracking_id") is not None
+                ),
+                int(track_id),
+            )
+            for track_id, observations in track_history.items()
+        }
         render_tracks = filter_renderable_tracks(
             track_history,
             confidence_threshold=confidence_threshold,
             minimum_observations=minimum_observations,
         )
+        if preserve_class_tracking_ids:
+            for track_id, observations in render_tracks.items():
+                original_id = source_class_tracking_ids.get(int(track_id), int(track_id))
+                for item in observations:
+                    item["class_tracking_id"] = original_id
         max_gap_frames = max(1, int(round(fps * max(0.25, max_interpolation_gap_seconds))))
         height, width = first_frame.shape[:2]
         output_width, output_height = width + (width % 2), height + (height % 2)
