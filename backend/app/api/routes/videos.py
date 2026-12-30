@@ -680,6 +680,18 @@ async def request_analysis(video_id: str) -> AnalysisJobRead:
     return _read_analysis_job(job_id)
 
 
+@router.get("/jobs/latest", response_model=AnalysisJobRead)
+async def get_latest_analysis_job() -> AnalysisJobRead:
+    """Restore the most recently created analysis after a browser refresh."""
+    with get_connection() as connection:
+        row = connection.execute(
+            "SELECT id FROM analysis_jobs ORDER BY created_at DESC LIMIT 1"
+        ).fetchone()
+    if row is None:
+        raise HTTPException(status_code=404, detail="No analysis jobs are available")
+    return _read_analysis_job(str(row["id"]))
+
+
 @router.get("/jobs/{job_id}", response_model=AnalysisJobRead)
 async def get_analysis_job(job_id: str) -> AnalysisJobRead:
     """Read progress and object detections for an analysis job."""
