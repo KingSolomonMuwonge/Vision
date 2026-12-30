@@ -4,6 +4,7 @@ import unittest
 from app.services.annotated_video import MIN_TRACK_OBSERVATIONS
 from app.services.video_analysis import (
     _minimum_profile_observations,
+    _rank_target_candidate_scores,
     _rank_target_search_results,
     _target_allowed_classes,
 )
@@ -92,6 +93,40 @@ class TargetGuidedRankingTests(unittest.TestCase):
         self.assertEqual(_target_allowed_classes("PERSON"), {"person"})
         self.assertEqual(_target_allowed_classes("vehicle"), {"car", "bus", "truck"})
         self.assertEqual(_target_allowed_classes("unknown"), set())
+
+    def test_top_five_candidates_can_be_selected_before_profiles_are_built(self):
+        scores = {
+            tracking_id: {
+                "scores": [tracking_id / 10, tracking_id / 10],
+                "best_score": tracking_id / 10,
+                "best_timestamp_seconds": float(tracking_id),
+                "best_frame_number": tracking_id * 25,
+            }
+            for tracking_id in range(1, 9)
+        }
+
+        ranked = _rank_target_candidate_scores(scores)
+
+        self.assertEqual([item["tracking_id"] for item in ranked[:5]], [8, 7, 6, 5, 4])
+        self.assertEqual(len(ranked), 8)
+
+    def test_candidate_ranking_ignores_tracks_without_final_renderable_output(self):
+        scores = {
+            tracking_id: {
+                "scores": [tracking_id / 10],
+                "best_score": tracking_id / 10,
+                "best_timestamp_seconds": float(tracking_id),
+                "best_frame_number": tracking_id,
+            }
+            for tracking_id in range(1, 5)
+        }
+
+        ranked = _rank_target_candidate_scores(
+            scores,
+            eligible_tracking_ids={1, 3},
+        )
+
+        self.assertEqual([item["tracking_id"] for item in ranked], [3, 1])
 
     def test_returns_no_more_than_five_distinct_tracks(self):
         scores = {
