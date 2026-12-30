@@ -226,6 +226,36 @@ def delete_video_upload(file_id: str) -> None:
         pass
 
 
+def delete_media_asset(file_id: str) -> None:
+    """Delete a generated Appwrite media file and its metadata row idempotently."""
+    from appwrite.query import Query
+
+    if not file_id:
+        return
+    storage, tables = _services()
+    try:
+        storage.delete_file(bucket_id=BUCKET_ID, file_id=file_id)
+    except Exception as error:
+        # A retry after a prior successful file deletion should still remove
+        # its metadata row; all other failures must keep the analysis job.
+        if getattr(error, "code", None) != 404:
+            raise
+
+    result = tables.list_rows(
+        database_id=DATABASE_ID,
+        table_id=TABLE_ID,
+        queries=[Query.equal("file_id", [file_id]), Query.limit(100)],
+    )
+    for row in result.get("rows", []):
+        row_id = row.get("$id")
+        if row_id:
+            tables.delete_row(
+                database_id=DATABASE_ID,
+                table_id=TABLE_ID,
+                row_id=row_id,
+            )
+
+
 def download_video(file_id: str) -> bytes:
     storage, _ = _services()
     return storage.get_file_download(bucket_id=BUCKET_ID, file_id=file_id)

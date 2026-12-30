@@ -1,4 +1,5 @@
 """Vision API application entry point."""
+import asyncio
 import json
 import logging
 import os
@@ -12,7 +13,38 @@ from fastapi.middleware.cors import CORSMiddleware
 from app.api.routes.cameras import router as cameras_router
 from app.api.routes.videos import router as videos_router
 from app.services.analysis_queue import start_analysis_worker, stop_analysis_worker
-from app.services.database import cleanup_legacy_local_videos, cleanup_stale_upload_sessions, init_db
+from app.services.appwrite_storage import delete_media_asset
+from app.services.database import (
+    cleanup_expired_analysis_jobs,
+    cleanup_legacy_local_videos,
+    cleanup_stale_upload_sessions,
+    init_db,
+)
+
+
+async def _analysis_housekeeping_loop() -> None:
+    """Periodically remove expired job records and their derived media."""
+    retention_days = max(1, int(os.getenv("VISION_ANALYSIS_RETENTION_DAYS", "30")))
+    interval_seconds = max(1, int(os.getenv("VISION_CLEANUP_INTERVAL_HOURS", "24"))) * 3600
+    logger = logging.getLogger(__name__)
+
+    while True:
+        try:
+            result = await asyncio.to_thread(
+                cleanup_expired_analysis_jobs,
+                retention_days=retention_days,
+                remote_asset_deleter=delete_media_asset,
+            )
+            if result["deleted"] or result["skipped"]:
+                logger.info(
+                    "Analysis housekeeping completed: %s",
+                    json.dumps(result, sort_keys=True),
+                )
+        except asyncio.CancelledError:
+            raise
+        except Exception:
+            logger.exception("Automatic analysis housekeeping failed; it will retry later.")
+        await asyncio.sleep(interval_seconds)
 
 
 @asynccontextmanager
@@ -47,9 +79,17 @@ async def lifespan(_: FastAPI):
             logging.getLogger(__name__).exception("Legacy local video cleanup was not completed.")
 
     await start_analysis_worker()
+    housekeeping_task = asyncio.create_task(
+        _analysis_housekeeping_loop(), name="vision-analysis-housekeeping"
+    )
     try:
         yield
     finally:
+        housekeeping_task.cancel()
+        try:
+            await housekeeping_task
+        except asyncio.CancelledError:
+            pass
         await stop_analysis_worker()
 
 

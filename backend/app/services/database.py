@@ -437,3 +437,168 @@ def cleanup_legacy_local_videos(
         "bytes_freed": bytes_freed,
         "files_processed": len(candidates),
     }
+
+
+def cleanup_expired_analysis_jobs(
+    retention_days: int = 30,
+    *,
+    remote_asset_deleter=None,
+    now: datetime | None = None,
+    limit: int = 100,
+) -> dict:
+    """Remove expired terminal analysis jobs and every job-owned media artifact.
+
+    Source videos are deliberately retained. Local artifacts must live beneath
+    DATA_DIR/analysis; Appwrite output assets are removed through the injected
+    deleter before the job row is deleted, so a remote-storage failure is retryable.
+    """
+    from datetime import timedelta
+
+    retention_days = max(1, int(retention_days))
+    batch_limit = max(1, min(int(limit), 1000))
+    cutoff = ((now or datetime.now(UTC)) - timedelta(days=retention_days)).isoformat()
+    analysis_root = (DATA_DIR / "analysis").resolve()
+    target_reference_root = (analysis_root / "target-references").resolve()
+
+    with get_connection() as connection:
+        expired_jobs = connection.execute(
+            """SELECT id, status, created_at, preview_path,
+                      annotated_video_path, summary_json
+               FROM analysis_jobs
+               WHERE status IN ('completed', 'partial', 'failed')
+                 AND COALESCE(completed_at, created_at) < ?
+               ORDER BY created_at ASC
+               LIMIT ?""",
+            (cutoff, batch_limit),
+        ).fetchall()
+
+    deleted: list[dict] = []
+    skipped: list[dict] = []
+    bytes_freed = 0
+    remote_assets_deleted = 0
+
+    for job in expired_jobs:
+        job_id = str(job["id"])
+        raw_job_directory = analysis_root / job_id
+        if raw_job_directory.is_symlink():
+            skipped.append({"job_id": job_id, "reason": "job artifact directory is a symbolic link"})
+            continue
+        job_directory = raw_job_directory.resolve()
+        if (
+            Path(job_id).name != job_id
+            or not _is_within(job_directory, analysis_root)
+            or job_directory == analysis_root
+        ):
+            skipped.append({"job_id": job_id, "reason": "job artifact directory is outside the analysis directory"})
+            continue
+
+        annotated_path = str(job["annotated_video_path"] or "")
+        remote_file_id = None
+        if annotated_path.startswith("appwrite://"):
+            remote_file_id = annotated_path.removeprefix("appwrite://").strip()
+            if not remote_file_id or remote_asset_deleter is None:
+                skipped.append({
+                    "job_id": job_id,
+                    "reason": "Appwrite annotated output cannot be removed because remote storage cleanup is unavailable",
+                })
+                continue
+
+        local_paths: list[Path] = []
+        unsafe_path = None
+        for raw_path in (job["preview_path"], annotated_path if not remote_file_id else None):
+            if not raw_path:
+                continue
+            raw_candidate = Path(str(raw_path))
+            if raw_candidate.is_symlink():
+                unsafe_path = str(raw_path)
+                break
+            candidate = raw_candidate.resolve()
+            if not _is_within(candidate, analysis_root) or candidate == analysis_root:
+                unsafe_path = str(raw_path)
+                break
+            local_paths.append(candidate)
+        if unsafe_path is not None:
+            skipped.append({
+                "job_id": job_id,
+                "reason": f"job media path is outside the analysis directory: {unsafe_path}",
+            })
+            continue
+
+        target_reference_paths: list[Path] = []
+        try:
+            summary = json.loads(job["summary_json"] or "{}")
+            target_search = summary.get("target_search") or {}
+            raw_reference = target_search.get("reference_path")
+            if raw_reference:
+                raw_reference_path = Path(str(raw_reference))
+                reference_path = raw_reference_path.resolve()
+                if (
+                    not raw_reference_path.is_symlink()
+                    and _is_within(reference_path, target_reference_root)
+                    and reference_path != target_reference_root
+                ):
+                    target_reference_paths.append(reference_path)
+        except (AttributeError, TypeError, ValueError, OSError):
+            # Historical malformed summaries must not block safe cleanup.
+            pass
+
+        if remote_file_id:
+            try:
+                remote_asset_deleter(remote_file_id)
+                remote_assets_deleted += 1
+            except Exception as error:
+                skipped.append({
+                    "job_id": job_id,
+                    "reason": f"Appwrite annotated output could not be deleted: {str(error)[:200]}",
+                })
+                continue
+
+        # The job directory contains thumbnails and usually the preview. Remove
+        # standalone paths too, but avoid counting files inside that directory twice.
+        for path in dict.fromkeys(local_paths):
+            try:
+                if _is_within(path, job_directory):
+                    continue
+                if path.is_file() and not path.is_symlink():
+                    bytes_freed += path.stat().st_size
+                    path.unlink(missing_ok=True)
+            except OSError:
+                continue
+
+        bytes_freed += _directory_size(job_directory)
+        shutil.rmtree(job_directory, ignore_errors=True)
+
+        for reference_path in dict.fromkeys(target_reference_paths):
+            try:
+                if reference_path.is_file() and not reference_path.is_symlink():
+                    bytes_freed += reference_path.stat().st_size
+                    reference_path.unlink(missing_ok=True)
+            except OSError:
+                continue
+
+        # Recheck terminal status and age before deleting metadata. The source
+        # video row is untouched; only the job and its detection rows cascade.
+        with get_connection() as connection:
+            cursor = connection.execute(
+                """DELETE FROM analysis_jobs
+                   WHERE id = ?
+                     AND status IN ('completed', 'partial', 'failed')
+                     AND COALESCE(completed_at, created_at) < ?""",
+                (job_id, cutoff),
+            )
+            if cursor.rowcount:
+                deleted.append({"job_id": job_id, "status": str(job["status"])})
+
+    if deleted:
+        try:
+            with get_connection() as connection:
+                connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+        except sqlite3.Error:
+            pass
+
+    return {
+        "deleted": deleted,
+        "skipped": skipped,
+        "bytes_freed": bytes_freed,
+        "remote_assets_deleted": remote_assets_deleted,
+    }
