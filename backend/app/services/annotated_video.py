@@ -266,7 +266,9 @@ def render_annotated_video(
         raise RuntimeError("The source video could not be reopened for annotated-video rendering.")
 
     output_path.parent.mkdir(parents=True, exist_ok=True)
-    encoded_path = output_path.with_name("annotated_encoded.tmp.mp4")
+    # Temporary encodes must be unique: Appwrite-backed match clips from
+    # concurrent analysis jobs share the system temp directory.
+    encoded_path = output_path.with_name(f"{output_path.stem}.encoded.tmp.mp4")
     process = None
     rendered_frames = 0
     try:
