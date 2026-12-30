@@ -292,6 +292,9 @@ def cleanup_legacy_local_videos(
     Appwrite-backed videos and active jobs are never removed by this routine. Local
     paths must resolve beneath VISION_UPLOAD_DIR, and analysis artifacts must resolve
     beneath DATA_DIR/analysis, so a bad database path cannot delete unrelated files.
+
+    Local files are removed before SQLite rows so a nearly-full Railway volume gains
+    space before the cascading database write is attempted.
     """
     requested_ids = list(dict.fromkeys(
         str(video_id).strip() for video_id in video_ids if str(video_id).strip()
@@ -309,12 +312,13 @@ def cleanup_legacy_local_videos(
     if not _is_within(upload_root, data_root) or upload_root == data_root:
         raise ValueError("The configured upload directory is not inside the Vision data volume.")
 
-    deleted_rows: list[dict] = []
+    candidates: list[dict] = []
     skipped: list[dict] = []
     source_paths: list[Path] = []
     job_directories: list[Path] = []
     target_reference_paths: list[Path] = []
 
+    # Read and validate every candidate before removing any file.
     with get_connection() as connection:
         for video_id in requested_ids:
             video = connection.execute(
@@ -353,7 +357,13 @@ def cleanup_legacy_local_videos(
                 })
                 continue
 
+            candidates.append({
+                "video_id": video_id,
+                "filename_bytes": int(video["size_bytes"] or 0),
+                "analysis_jobs": len(jobs),
+            })
             source_paths.append(source_path)
+
             for job in jobs:
                 job_id = str(job["id"])
                 job_directory = (analysis_root / job_id).resolve()
@@ -375,15 +385,11 @@ def cleanup_legacy_local_videos(
                     # Malformed historical summaries must not prevent a safe video cleanup.
                     pass
 
-            connection.execute("DELETE FROM videos WHERE id = ?", (video_id,))
-            deleted_rows.append({
-                "video_id": video_id,
-                "filename_bytes": int(video["size_bytes"] or 0),
-                "analysis_jobs": len(jobs),
-            })
-
+    # Free large source/media files first. If a later SQLite write still fails,
+    # the routine can safely be retried: absent files are harmless and the DB rows
+    # are left in place until their cascade succeeds.
     bytes_freed = 0
-    for source_path in source_paths:
+    for source_path in dict.fromkeys(source_paths):
         try:
             if source_path.is_file() and not source_path.is_symlink():
                 bytes_freed += source_path.stat().st_size
@@ -393,10 +399,7 @@ def cleanup_legacy_local_videos(
 
     for job_directory in dict.fromkeys(job_directories):
         bytes_freed += _directory_size(job_directory)
-        try:
-            shutil.rmtree(job_directory, ignore_errors=True)
-        except OSError:
-            continue
+        shutil.rmtree(job_directory, ignore_errors=True)
 
     for reference_path in dict.fromkeys(target_reference_paths):
         try:
@@ -406,8 +409,21 @@ def cleanup_legacy_local_videos(
         except OSError:
             continue
 
+    # Now that file space has been released, remove video metadata. ON DELETE
+    # CASCADE removes their obsolete analysis jobs and object-detection rows.
+    deleted_rows: list[dict] = []
+    if candidates:
+        with get_connection() as connection:
+            for candidate in candidates:
+                cursor = connection.execute(
+                    "DELETE FROM videos WHERE id = ?",
+                    (candidate["video_id"],),
+                )
+                if cursor.rowcount:
+                    deleted_rows.append(candidate)
+
     # Truncate committed WAL pages after the cascading deletes. VACUUM is
-    # intentionally not automatic because it can require a second full copy
+    # intentionally not automatic because it can require another full copy
     # of a large SQLite database while the volume is low on free space.
     try:
         with get_connection() as connection:
@@ -419,9 +435,5 @@ def cleanup_legacy_local_videos(
         "deleted": deleted_rows,
         "skipped": skipped,
         "bytes_freed": bytes_freed,
-        "source_files_missing": [
-            video_id
-            for video_id in requested_ids
-            if video_id not in {item["video_id"] for item in deleted_rows}
-        ],
+        "files_processed": len(candidates),
     }
