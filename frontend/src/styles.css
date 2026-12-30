@@ -87,3 +87,12 @@ footer{display:flex;justify-content:space-between;gap:12px;padding:25px 2px 6px;
 .match-video-unavailable span{max-width:560px;color:var(--muted);font-size:10px;line-height:1.5}
 .match-video-footer{display:flex;justify-content:space-between;gap:10px;flex-wrap:wrap;color:var(--muted);font:8px 'DM Mono';letter-spacing:.25px}
 @media(max-width:700px){.match-video-lightbox{padding:8px}.match-video-modal{width:100%;max-height:calc(100vh - 16px);gap:11px;padding:48px 10px 12px}.match-video-heading{padding-right:4px}.match-video-heading h3{font-size:16px}.match-video-player{max-height:55vh}.match-video-footer{font-size:7px}}
+
+/* Keep provisional candidates out of the primary confirmed-results view. */
+.other-possible-toggle{display:inline-flex;align-items:center;gap:8px;margin-top:16px;padding:7px 10px;border:1px solid var(--line);border-radius:8px;background:transparent;color:var(--muted);font:500 10px 'DM Mono';letter-spacing:.15px;cursor:pointer;transition:border-color .18s ease,color .18s ease,background .18s ease}
+.other-possible-toggle:hover{border-color:var(--accent);color:var(--text);background:var(--accent-soft)}
+.other-possible-toggle small{min-width:17px;height:17px;display:grid;place-items:center;padding:0 4px;border-radius:9px;background:var(--surface-soft);color:var(--text);font-size:9px}
+.other-possible-toggle svg{transition:transform .18s ease}
+.other-possible-toggle svg.expanded{transform:rotate(180deg)}
+.other-possible-section{margin-top:12px;padding:13px;border:1px solid var(--line);border-radius:10px;background:var(--surface-soft)}
+.other-possible-heading{margin-bottom:10px;color:var(--muted);font:9px 'DM Mono';letter-spacing:.5px;text-transform:uppercase}
