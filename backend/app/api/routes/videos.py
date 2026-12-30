@@ -72,6 +72,45 @@ def _validate_filename(filename: str) -> tuple[str, str]:
     return original_name, extension
 
 
+def _target_match_profiles(summary_data: dict | None) -> list[dict]:
+    """Return only profiles attached to the five ranked target-search results.
+
+    Also filters historical jobs created before profile generation was limited
+    to the top matches.
+    """
+    if not isinstance(summary_data, dict):
+        return []
+    target_search = summary_data.get("target_search")
+    results = target_search.get("results") if isinstance(target_search, dict) else None
+    profiles = summary_data.get("object_profiles")
+    if not isinstance(results, list) or not isinstance(profiles, list):
+        return []
+
+    profiles_by_id: dict[int, dict] = {}
+    for profile in profiles:
+        if not isinstance(profile, dict):
+            continue
+        try:
+            profiles_by_id[int(profile.get("tracking_id", -1))] = profile
+        except (TypeError, ValueError):
+            continue
+
+    matched_profiles = []
+    seen_tracking_ids: set[int] = set()
+    for result in results[:5]:
+        if not isinstance(result, dict):
+            continue
+        try:
+            tracking_id = int(result.get("tracking_id", -1))
+        except (TypeError, ValueError):
+            continue
+        profile = profiles_by_id.get(tracking_id)
+        if profile is not None and tracking_id not in seen_tracking_ids:
+            matched_profiles.append(profile)
+            seen_tracking_ids.add(tracking_id)
+    return matched_profiles
+
+
 def _read_analysis_job(job_id: str) -> AnalysisJobRead:
     with get_connection() as connection:
         row = connection.execute(
@@ -127,7 +166,7 @@ def _read_analysis_job(job_id: str) -> AnalysisJobRead:
         class_track_numbers[(class_id, int(track["tracking_id"]))] = next_class_number[class_id]
 
     summary_data = json.loads(row["summary_json"]) if row["summary_json"] else None
-    object_profiles_data = (summary_data or {}).get("object_profiles", [])
+    object_profiles_data = _target_match_profiles(summary_data)
     object_profiles = [ObjectIdentityRead(**profile) for profile in object_profiles_data]
     summary = AnalysisSummary(**summary_data) if summary_data else None
     preview_path = Path(row["preview_path"]) if row["preview_path"] else None
@@ -1047,7 +1086,7 @@ async def get_object_identity_thumbnail(job_id: str, tracking_id: int) -> FileRe
         raise HTTPException(status_code=404, detail="Analysis job not found")
 
     summary_data = json.loads(row["summary_json"]) if row["summary_json"] else {}
-    profiles = summary_data.get("object_profiles", [])
+    profiles = _target_match_profiles(summary_data)
     if not any(int(profile.get("tracking_id", -1)) == tracking_id for profile in profiles):
         raise HTTPException(status_code=404, detail="Object identity thumbnail not found")
 
