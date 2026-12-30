@@ -735,9 +735,9 @@ async def request_target_analysis(
         if not await enqueue_analysis_job(job_id):
             with get_connection() as connection:
                 connection.execute(
-                    """UPDATE analysis_jobs SET status = "failed",
-                       message = "The analysis queue is unavailable. Please retry.",
-                       error = "Could not enqueue the target-guided analysis job.", completed_at = ?
+                    """UPDATE analysis_jobs SET status = 'failed',
+                       message = 'The analysis queue is unavailable. Please retry.',
+                       error = 'Could not enqueue the target-guided analysis job.', completed_at = ?
                        WHERE id = ?""",
                     (_utc_now().isoformat(), job_id),
                 )
