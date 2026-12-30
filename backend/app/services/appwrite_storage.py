@@ -46,6 +46,8 @@ def record_video_metadata(
     content_type: str,
     size_bytes: int,
     created_at: str,
+    asset_type: str = "video",
+    row_id: str | None = None,
 ) -> None:
     """Create an idempotent Appwrite media row for an already-uploaded file."""
     storage, tables = _services()
@@ -60,15 +62,16 @@ def record_video_metadata(
         "file_name": filename[:255],
         "content_type": (content_type or "application/octet-stream")[:128],
         "size_bytes": int(size_bytes),
-        "asset_type": "video",
+        "asset_type": asset_type,
         "video_id": video_id,
         "created_at": created_at,
     }
+    metadata_row_id = row_id or video_id
     try:
         tables.create_row(
             database_id=DATABASE_ID,
             table_id=TABLE_ID,
-            row_id=video_id,
+            row_id=metadata_row_id,
             data=data,
         )
     except Exception as create_error:
@@ -77,7 +80,7 @@ def record_video_metadata(
             existing = tables.get_row(
                 database_id=DATABASE_ID,
                 table_id=TABLE_ID,
-                row_id=video_id,
+                row_id=metadata_row_id,
             )
         except Exception:
             raise create_error
@@ -114,6 +117,51 @@ def upload_video(
             content_type=content_type,
             size_bytes=size_bytes,
             created_at=created_at,
+        )
+        return file_id
+    except Exception:
+        if uploaded:
+            try:
+                storage.delete_file(bucket_id=BUCKET_ID, file_id=file_id)
+            except Exception:
+                pass
+        raise
+
+
+def upload_media_asset(
+    path: Path,
+    *,
+    video_id: str,
+    filename: str,
+    content_type: str,
+    asset_type: str,
+    created_at: str,
+) -> str:
+    """Upload a generated media asset and keep its metadata in Appwrite."""
+    size_bytes = path.stat().st_size
+    if size_bytes <= 0 or size_bytes > MAX_FILE_BYTES:
+        raise ValueError(
+            f"Generated media must be between 1 byte and {MAX_FILE_BYTES // 1_000_000} MB."
+        )
+    storage, _ = _services()
+    file_id = ID.unique()
+    uploaded = False
+    try:
+        storage.create_file(
+            bucket_id=BUCKET_ID,
+            file_id=file_id,
+            file=InputFile.from_path(str(path)),
+        )
+        uploaded = True
+        record_video_metadata(
+            file_id,
+            video_id=video_id,
+            filename=filename,
+            content_type=content_type,
+            size_bytes=size_bytes,
+            created_at=created_at,
+            asset_type=asset_type,
+            row_id=ID.unique(),
         )
         return file_id
     except Exception:
