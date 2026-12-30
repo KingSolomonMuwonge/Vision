@@ -5,7 +5,9 @@ from app.services.annotated_video import MIN_TRACK_OBSERVATIONS
 from app.services.video_analysis import (
     _minimum_profile_observations,
     _rank_target_search_results,
+    _should_keep_target_detection,
     _target_allowed_classes,
+    _top_target_tracking_ids,
 )
 
 
@@ -86,6 +88,37 @@ class TargetGuidedRankingTests(unittest.TestCase):
             _minimum_profile_observations(False),
             MIN_TRACK_OBSERVATIONS,
         )
+
+    def test_only_top_five_canonical_candidates_are_selected_for_thumbnails(self):
+        scores = {
+            1: {"scores": [0.60, 0.70, 0.80], "best_score": 0.80},
+            2: {"scores": [0.90, 0.92], "best_score": 0.92},
+            3: {"scores": [0.60, 0.95], "best_score": 0.95},
+            4: {"scores": [0.30], "best_score": 0.30},
+            5: {"scores": [0.88], "best_score": 0.88},
+            6: {"scores": [0.86], "best_score": 0.86},
+            7: {"scores": [0.65], "best_score": 0.65},
+            70: {"scores": [0.94], "best_score": 0.94},
+        }
+
+        selected = _top_target_tracking_ids(
+            scores,
+            track_id_map={70: 2},
+            limit=5,
+        )
+
+        self.assertEqual(selected, {1, 2, 3, 5, 6})
+
+    def test_target_search_persists_only_requested_classes(self):
+        person_classes = _target_allowed_classes("person")
+        vehicle_classes = _target_allowed_classes("vehicle")
+
+        self.assertTrue(_should_keep_target_detection("person", True, person_classes))
+        self.assertFalse(_should_keep_target_detection("car", True, person_classes))
+        self.assertTrue(_should_keep_target_detection("car", True, vehicle_classes))
+        self.assertTrue(_should_keep_target_detection("bus", True, vehicle_classes))
+        self.assertTrue(_should_keep_target_detection("truck", True, vehicle_classes))
+        self.assertTrue(_should_keep_target_detection("car", False, set()))
 
     def test_target_type_selects_only_its_supported_detector_classes(self):
         self.assertEqual(_target_allowed_classes("person"), {"person"})
