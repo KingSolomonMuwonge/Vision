@@ -98,26 +98,76 @@ def _draw_preview(frame, detections: list[dict], destination: Path) -> None:
         raise RuntimeError("Could not save the annotated detection preview.")
 
 
+def _target_allowed_classes(target_type: str | None) -> set[str]:
+    """Return the detector classes eligible for a selected appearance-search target."""
+    selected_type = str(target_type or "").strip().casefold()
+    if selected_type == "person":
+        return {"person"}
+    if selected_type == "vehicle":
+        return {"car", "bus", "truck"}
+    return set()
+
+
 def _rank_target_search_results(
     target_candidate_scores: dict[int, dict],
     identity_profiles: list[dict],
     target_type: str,
+    track_id_map: dict[int, int] | None = None,
 ) -> dict:
-    """Return at most five distinct tracked candidates ranked by repeated appearance."""
+    """Rank up to five canonical tracked objects, combining scores from merged tracklets."""
     profiles_by_tracking_id = {
         int(profile.get("tracking_id", -1)): profile
         for profile in identity_profiles
         if isinstance(profile, dict) and profile.get("tracking_id") is not None
     }
+
+    # Detection-time scores use raw tracker IDs. Identity reconciliation may
+    # merge several tracklets into one canonical object ID before profiles are
+    # built, so remap and combine those observations before looking up profiles.
+    canonical_scores: dict[int, dict] = {}
+    mapping = track_id_map or {}
+    for source_tracking_id, candidate in target_candidate_scores.items():
+        source_id = int(source_tracking_id)
+        tracking_id = int(mapping.get(source_id, source_id))
+        destination = canonical_scores.setdefault(
+            tracking_id,
+            {
+                "scores": [],
+                "best_score": -1.0,
+                "best_timestamp_seconds": 0.0,
+                "best_frame_number": 0,
+            },
+        )
+        for raw_score in candidate.get("scores", []):
+            try:
+                score = float(raw_score)
+            except (TypeError, ValueError):
+                continue
+            if math.isfinite(score):
+                destination["scores"].append(score)
+
+        try:
+            best_score = float(candidate.get("best_score", -1.0))
+        except (TypeError, ValueError):
+            best_score = -1.0
+        if not math.isfinite(best_score):
+            best_score = -1.0
+        if best_score > destination["best_score"]:
+            destination["best_score"] = best_score
+            destination["best_timestamp_seconds"] = float(
+                candidate.get("best_timestamp_seconds", 0.0)
+            )
+            destination["best_frame_number"] = int(
+                candidate.get("best_frame_number", 0)
+            )
+
     ranked = []
-    for tracking_id, candidate in target_candidate_scores.items():
+    for tracking_id, candidate in canonical_scores.items():
         profile = profiles_by_tracking_id.get(tracking_id)
-        scores = candidate.get("scores", [])
+        scores = candidate["scores"]
         if profile is None or not scores:
             continue
-        strongest = sorted((float(score) for score in scores), reverse=True)[:3]
-        if not all(math.isfinite(score) for score in strongest):
-            continue
+        strongest = sorted(scores, reverse=True)[:3]
         ranked.append({
             "tracking_id": tracking_id,
             "object_id": profile.get("object_id") or f"OBJ-{tracking_id:04d}",
@@ -125,9 +175,9 @@ def _rank_target_search_results(
             "class_tracking_id": profile.get("class_tracking_id"),
             "identity_status": profile.get("identity_status", "provisional"),
             "similarity_score": round(sum(strongest) / len(strongest), 4),
-            "best_frame_score": round(float(candidate.get("best_score", max(strongest))), 4),
-            "best_timestamp_seconds": float(candidate.get("best_timestamp_seconds", 0.0)),
-            "best_frame_number": int(candidate.get("best_frame_number", 0)),
+            "best_frame_score": round(float(candidate["best_score"]), 4),
+            "best_timestamp_seconds": float(candidate["best_timestamp_seconds"]),
+            "best_frame_number": int(candidate["best_frame_number"]),
             "sample_count": len(scores),
             "thumbnail_url": profile.get("thumbnail_url"),
         })
@@ -242,7 +292,7 @@ def _run_job_with_video(
         previous_detections: list[dict] = []
         reid_extractor = ReIdFeatureExtractor()
         target_reference_vector = None
-        target_allowed_classes = {"person"} if target_type == "person" else {"car", "bus", "truck"} if target_type == "vehicle" else set()
+        target_allowed_classes = _target_allowed_classes(target_type)
         if target_image_path is not None and target_image_path.is_file() and target_allowed_classes:
             target_image = cv2.imread(str(target_image_path), cv2.IMREAD_COLOR)
             if target_image is None or target_image.size == 0:
@@ -314,6 +364,14 @@ def _run_job_with_video(
             camera_compensator.update(camera_transform, camera_quality)
             frame_height, frame_width = frame.shape[:2]
             for item in detections:
+                # Appearance Search still stores all detector observations for
+                # the separate Behavior Analysis workspace, but only creates
+                # detailed profiles and embeddings for the requested class.
+                if (
+                    target_reference_vector is not None
+                    and str(item["class_name"]).casefold() not in target_allowed_classes
+                ):
+                    continue
                 tracking_id = int(item["tracking_id"])
                 box = (item["x1"], item["y1"], item["x2"], item["y2"])
                 appearance = extract_visual_attributes(
@@ -638,6 +696,7 @@ def _run_job_with_video(
                 target_candidate_scores,
                 identity_profiles,
                 target_type or "person",
+                track_id_map=track_id_map,
             )
             if target_reference_vector is not None
             else None
