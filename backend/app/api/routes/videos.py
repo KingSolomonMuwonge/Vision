@@ -36,13 +36,13 @@ from app.services.annotated_video import (
 )
 from app.services.database import DATA_DIR, cleanup_stale_upload_sessions, count_active_analysis_jobs, get_connection
 from app.services.reid_features import ReIdFeatureExtractor
-from app.services.appwrite_storage import MAX_FILE_BYTES as APPWRITE_MAX_FILE_BYTES, is_configured as appwrite_is_configured, upload_video as upload_video_to_appwrite, download_video as download_appwrite_video
+from app.services.appwrite_storage import MAX_FILE_BYTES as APPWRITE_MAX_FILE_BYTES, is_configured as appwrite_is_configured, upload_video as upload_video_to_appwrite, download_video as download_appwrite_video, upload_video_chunk as upload_appwrite_video_chunk, is_video_chunk_uploaded as is_appwrite_video_chunk_uploaded, record_video_metadata as record_appwrite_video_metadata, delete_video_upload as delete_appwrite_video_upload
 
 router = APIRouter(prefix="/videos", tags=["videos"])
 UPLOAD_DIR = Path(os.getenv("VISION_UPLOAD_DIR", "data/uploads"))
 UPLOAD_TEMP_DIR = Path(os.getenv("VISION_UPLOAD_TEMP_DIR", str(DATA_DIR / "upload_sessions")))
 MAX_UPLOAD_BYTES = min(int(os.getenv("VISION_MAX_UPLOAD_BYTES", str(500 * 1024 * 1024))), APPWRITE_MAX_FILE_BYTES) if appwrite_is_configured() else int(os.getenv("VISION_MAX_UPLOAD_BYTES", str(500 * 1024 * 1024)))
-CHUNK_SIZE = max(256 * 1024, int(os.getenv("VISION_UPLOAD_CHUNK_BYTES", str(2 * 1024 * 1024))))
+CHUNK_SIZE = min(max(256 * 1024, int(os.getenv("VISION_UPLOAD_CHUNK_BYTES", str(5 * 1024 * 1024 if appwrite_is_configured() else 2 * 1024 * 1024)))), 5 * 1024 * 1024) if appwrite_is_configured() else max(256 * 1024, int(os.getenv("VISION_UPLOAD_CHUNK_BYTES", str(2 * 1024 * 1024))))
 UPLOAD_DISK_RESERVE_BYTES = max(16 * 1024 * 1024, int(os.getenv("VISION_UPLOAD_DISK_RESERVE_BYTES", str(16 * 1024 * 1024))))
 ALLOWED_EXTENSIONS = {".mp4", ".mov", ".avi", ".webm"}
 MAX_RETURNED_DETECTIONS = 500
@@ -173,7 +173,7 @@ def _read_analysis_job(job_id: str) -> AnalysisJobRead:
 
 @router.post("/uploads", response_model=VideoUploadSessionRead, status_code=status.HTTP_201_CREATED)
 async def create_video_upload(payload: VideoUploadInit) -> VideoUploadSessionRead:
-    """Create a persistent upload session for Netlify-proxied chunked uploads."""
+    """Create a resumable upload session; Appwrite uploads are streamed directly to cloud storage."""
     filename, _ = _validate_filename(payload.filename)
     if payload.size_bytes > MAX_UPLOAD_BYTES:
         limit_mb = MAX_UPLOAD_BYTES // 1_000_000
@@ -187,47 +187,49 @@ async def create_video_upload(payload: VideoUploadInit) -> VideoUploadSessionRea
     )
     for expired_upload_id in expired_upload_ids:
         shutil.rmtree(UPLOAD_TEMP_DIR / expired_upload_id, ignore_errors=True)
+        if appwrite_is_configured():
+            await asyncio.to_thread(delete_appwrite_video_upload, expired_upload_id)
 
     DATA_DIR.mkdir(parents=True, exist_ok=True)
     upload_id = str(uuid4())
     expected_chunks = (payload.size_bytes + CHUNK_SIZE - 1) // CHUNK_SIZE
     created_at = _utc_now().isoformat()
     upload_dir = UPLOAD_TEMP_DIR / upload_id
-    upload_dir.mkdir(parents=True, exist_ok=False)
+    if not appwrite_is_configured():
+        upload_dir.mkdir(parents=True, exist_ok=False)
 
     try:
-        # Reserve outstanding upload sizes under an immediate SQLite write
-        # lock, so concurrent session creation cannot overcommit the volume.
         with get_connection() as connection:
             connection.execute("BEGIN IMMEDIATE")
-            reserved_bytes = connection.execute(
-                """SELECT COALESCE(SUM(
-                       session.size_bytes - COALESCE(
-                           (SELECT SUM(chunk.size_bytes)
-                            FROM upload_chunks AS chunk
-                            WHERE chunk.upload_id = session.id),
-                           0
-                       )
-                   ), 0) AS total
-                   FROM upload_sessions AS session"""
-            ).fetchone()["total"]
-            available_free_bytes = shutil.disk_usage(DATA_DIR).free
-            required_free_bytes = (
-                int(reserved_bytes)
-                + payload.size_bytes
-                + CHUNK_SIZE
-                + UPLOAD_DISK_RESERVE_BYTES
-            )
-            if available_free_bytes < required_free_bytes:
-                available_mb = available_free_bytes // (1024 * 1024)
-                required_mb = required_free_bytes // (1024 * 1024)
-                raise HTTPException(
-                    status_code=507,
-                    detail=(
-                        f"Not enough storage for this upload. Available: {available_mb} MB; "
-                        f"required including existing reservations and safety reserve: {required_mb} MB."
-                    ),
+            if not appwrite_is_configured():
+                reserved_bytes = connection.execute(
+                    """SELECT COALESCE(SUM(
+                           session.size_bytes - COALESCE(
+                               (SELECT SUM(chunk.size_bytes)
+                                FROM upload_chunks AS chunk
+                                WHERE chunk.upload_id = session.id),
+                               0
+                           )
+                       ), 0) AS total
+                       FROM upload_sessions AS session"""
+                ).fetchone()["total"]
+                available_free_bytes = shutil.disk_usage(DATA_DIR).free
+                required_free_bytes = (
+                    int(reserved_bytes)
+                    + payload.size_bytes
+                    + CHUNK_SIZE
+                    + UPLOAD_DISK_RESERVE_BYTES
                 )
+                if available_free_bytes < required_free_bytes:
+                    available_mb = available_free_bytes // (1024 * 1024)
+                    required_mb = required_free_bytes // (1024 * 1024)
+                    raise HTTPException(
+                        status_code=507,
+                        detail=(
+                            f"Not enough storage for this upload. Available: {available_mb} MB; "
+                            f"required including existing reservations and safety reserve: {required_mb} MB."
+                        ),
+                    )
             connection.execute(
                 """INSERT INTO upload_sessions
                    (id, filename, content_type, size_bytes, chunk_size, expected_chunks, created_at)
@@ -252,10 +254,9 @@ async def create_video_upload(payload: VideoUploadInit) -> VideoUploadSessionRea
         expected_chunks=expected_chunks,
     )
 
-
 @router.put("/uploads/{upload_id}/chunks/{chunk_index}", status_code=status.HTTP_204_NO_CONTENT)
 async def upload_video_chunk(upload_id: UUID, chunk_index: int, request: Request) -> Response:
-    """Stream one upload chunk to persistent storage; the operation is idempotent."""
+    """Forward cloud-backed chunks to Appwrite; use local staging only in fallback mode."""
     upload_key = str(upload_id)
     with get_connection() as connection:
         session = connection.execute(
@@ -268,10 +269,72 @@ async def upload_video_chunk(upload_id: UUID, chunk_index: int, request: Request
     if chunk_index < 0 or chunk_index >= expected_chunks:
         raise HTTPException(status_code=400, detail="Invalid upload chunk index")
 
+    chunk_size = int(session["chunk_size"])
     expected_size = min(
-        int(session["chunk_size"]),
-        int(session["size_bytes"]) - chunk_index * int(session["chunk_size"]),
+        chunk_size,
+        int(session["size_bytes"]) - chunk_index * chunk_size,
     )
+
+    if appwrite_is_configured():
+        with get_connection() as connection:
+            existing = connection.execute(
+                "SELECT size_bytes FROM upload_chunks WHERE upload_id = ? AND chunk_index = ?",
+                (upload_key, chunk_index),
+            ).fetchone()
+        if existing is not None:
+            if int(existing["size_bytes"]) != expected_size:
+                raise HTTPException(status_code=409, detail="The stored upload chunk has an invalid size.")
+            return Response(status_code=status.HTTP_204_NO_CONTENT)
+
+        body = bytearray()
+        received = 0
+        async for block in request.stream():
+            if not block:
+                continue
+            received += len(block)
+            if received > expected_size:
+                raise HTTPException(status_code=413, detail="Upload chunk exceeds its expected size")
+            body.extend(block)
+
+        if received != expected_size:
+            raise HTTPException(
+                status_code=400,
+                detail=f"Incomplete upload chunk: expected {expected_size} bytes, received {received}",
+            )
+
+        chunk_start = chunk_index * chunk_size
+        try:
+            await asyncio.to_thread(
+                upload_appwrite_video_chunk,
+                upload_key,
+                bytes(body),
+                filename=session["filename"],
+                content_type=session["content_type"],
+                start=chunk_start,
+                total_size=int(session["size_bytes"]),
+            )
+        except Exception as error:
+            already_uploaded = await asyncio.to_thread(
+                is_appwrite_video_chunk_uploaded,
+                upload_key,
+                chunk_index,
+            )
+            if not already_uploaded:
+                raise HTTPException(
+                    status_code=502,
+                    detail="Cloud storage could not accept this video part. Please retry the upload.",
+                ) from error
+
+        with get_connection() as connection:
+            connection.execute(
+                """INSERT INTO upload_chunks (upload_id, chunk_index, size_bytes, created_at)
+                   VALUES (?, ?, ?, ?)
+                   ON CONFLICT(upload_id, chunk_index)
+                   DO UPDATE SET size_bytes = excluded.size_bytes, created_at = excluded.created_at""",
+                (upload_key, chunk_index, received, _utc_now().isoformat()),
+            )
+        return Response(status_code=status.HTTP_204_NO_CONTENT)
+
     upload_dir = UPLOAD_TEMP_DIR / upload_key
     upload_dir.mkdir(parents=True, exist_ok=True)
     temporary_path = upload_dir / f"{chunk_index}.tmp"
@@ -309,7 +372,6 @@ async def upload_video_chunk(upload_id: UUID, chunk_index: int, request: Request
 
     return Response(status_code=status.HTTP_204_NO_CONTENT)
 
-
 def _finalize_upload(upload_id: str) -> VideoRead:
     with get_connection() as connection:
         session = connection.execute(
@@ -328,6 +390,64 @@ def _finalize_upload(upload_id: str) -> VideoRead:
             status_code=409,
             detail=f"Upload is incomplete: received {len(chunk_rows)} of {expected_chunks} chunks",
         )
+
+    if appwrite_is_configured():
+        expected_total = int(session["size_bytes"])
+        received_total = sum(int(item["size_bytes"]) for item in chunk_rows)
+        if received_total != expected_total:
+            raise HTTPException(
+                status_code=409,
+                detail=f"Upload size mismatch: expected {expected_total} bytes, received {received_total}.",
+            )
+
+        filename, _ = _validate_filename(session["filename"])
+        video_id = upload_id
+        created_at = session["created_at"]
+        storage_path = f"appwrite://{upload_id}"
+        try:
+            record_appwrite_video_metadata(
+                upload_id,
+                video_id=video_id,
+                filename=filename,
+                content_type=session["content_type"],
+                size_bytes=received_total,
+                created_at=created_at,
+            )
+            with get_connection() as connection:
+                connection.execute(
+                    """INSERT OR IGNORE INTO videos
+                       (id, filename, storage_path, content_type, size_bytes, created_at)
+                       VALUES (?, ?, ?, ?, ?, ?)""",
+                    (
+                        video_id,
+                        filename,
+                        storage_path,
+                        session["content_type"],
+                        received_total,
+                        created_at,
+                    ),
+                )
+                saved = connection.execute(
+                    "SELECT storage_path FROM videos WHERE id = ?", (video_id,)
+                ).fetchone()
+                if saved is None or saved["storage_path"] != storage_path:
+                    raise RuntimeError("The local video record conflicts with this cloud upload.")
+                connection.execute("DELETE FROM upload_sessions WHERE id = ?", (upload_id,))
+
+            return VideoRead(
+                id=video_id,
+                filename=filename,
+                content_type=session["content_type"],
+                size_bytes=received_total,
+                created_at=datetime.fromisoformat(created_at),
+            )
+        except HTTPException:
+            raise
+        except Exception as error:
+            raise HTTPException(
+                status_code=502,
+                detail="Cloud storage could not finalize this video. Retry finalizing the upload.",
+            ) from error
 
     upload_dir = UPLOAD_TEMP_DIR / upload_id
     filename, extension = _validate_filename(session["filename"])
@@ -430,6 +550,8 @@ async def complete_video_upload(upload_id: UUID) -> VideoRead:
 @router.delete("/uploads/{upload_id}", status_code=status.HTTP_204_NO_CONTENT)
 async def cancel_video_upload(upload_id: UUID) -> Response:
     upload_key = str(upload_id)
+    if appwrite_is_configured():
+        await asyncio.to_thread(delete_appwrite_video_upload, upload_key)
     with get_connection() as connection:
         connection.execute("DELETE FROM upload_sessions WHERE id = ?", (upload_key,))
     shutil.rmtree(UPLOAD_TEMP_DIR / upload_key, ignore_errors=True)
