@@ -6,6 +6,7 @@ import json
 import logging
 import os
 import shutil
+import tempfile
 from datetime import UTC, datetime
 
 import cv2
@@ -15,6 +16,7 @@ from uuid import UUID, uuid4
 
 from fastapi import APIRouter, File, Form, HTTPException, Request, Response, UploadFile, status
 from fastapi.responses import FileResponse
+from starlette.background import BackgroundTask
 
 from app.schemas.video import (
     AnalysisJobRead,
@@ -32,12 +34,15 @@ from app.services.analysis_queue import (
 )
 from app.services.annotated_video import (
     ANNOTATION_CONFIDENCE_THRESHOLD,
+    MAX_INTERPOLATION_GAP_SECONDS,
     MIN_TRACK_OBSERVATIONS,
     TRACK_VISIBLE_CONFIDENCE_THRESHOLD,
+    filter_renderable_tracks,
+    render_annotated_video,
 )
 from app.services.database import DATA_DIR, cleanup_stale_upload_sessions, count_active_analysis_jobs, get_connection
 from app.services.reid_features import ReIdFeatureExtractor
-from app.services.appwrite_storage import MAX_FILE_BYTES as APPWRITE_MAX_FILE_BYTES, is_configured as appwrite_is_configured, upload_video as upload_video_to_appwrite, download_video as download_appwrite_video, upload_video_chunk as upload_appwrite_video_chunk, is_video_chunk_uploaded as is_appwrite_video_chunk_uploaded, record_video_metadata as record_appwrite_video_metadata, delete_video_upload as delete_appwrite_video_upload
+from app.services.appwrite_storage import MAX_FILE_BYTES as APPWRITE_MAX_FILE_BYTES, is_configured as appwrite_is_configured, upload_video as upload_video_to_appwrite, download_video as download_appwrite_video, upload_video_chunk as upload_appwrite_video_chunk, is_video_chunk_uploaded as is_appwrite_video_chunk_uploaded, record_video_metadata as record_appwrite_video_metadata, delete_video_upload as delete_appwrite_video_upload, materialize_video, upload_media_asset
 
 router = APIRouter(prefix="/videos", tags=["videos"])
 logger = logging.getLogger(__name__)
@@ -131,15 +136,20 @@ def _read_analysis_job(job_id: str) -> AnalysisJobRead:
         if preview_path and preview_path.is_file()
         else None
     )
-    annotated_path = Path(row["annotated_video_path"]) if row["annotated_video_path"] else None
+    annotated_storage_path = str(row["annotated_video_path"] or "")
+    if annotated_storage_path.startswith("appwrite://"):
+        annotated_video_available = True
+    else:
+        annotated_path = Path(annotated_storage_path) if annotated_storage_path else None
+        annotated_video_available = bool(annotated_path and annotated_path.is_file())
     annotated_video_url = (
         f"/api/v1/videos/jobs/{job_id}/annotated-video"
-        if annotated_path and annotated_path.is_file()
+        if annotated_video_available
         else None
     )
     annotated_video_download_url = (
         f"/api/v1/videos/jobs/{job_id}/annotated-video/download"
-        if annotated_path and annotated_path.is_file()
+        if annotated_video_available
         else None
     )
     detections = []
@@ -723,7 +733,7 @@ async def get_object_identity_thumbnail(job_id: str, tracking_id: int) -> FileRe
     return FileResponse(resolved_thumbnail, media_type="image/jpeg", filename=f"vision-{job_id}-object-{tracking_id}.jpg")
 
 
-def _get_annotated_video_path(job_id: str) -> Path:
+def _get_annotated_video_storage_path(job_id: str) -> str:
     with get_connection() as connection:
         row = connection.execute(
             "SELECT annotated_video_path FROM analysis_jobs WHERE id = ?", (job_id,)
@@ -732,32 +742,188 @@ def _get_annotated_video_path(job_id: str) -> Path:
         raise HTTPException(status_code=404, detail="Analysis job not found")
     if not row["annotated_video_path"]:
         raise HTTPException(status_code=404, detail="The annotated video is not ready for this analysis")
-    video_path = Path(row["annotated_video_path"])
+    return str(row["annotated_video_path"])
+
+
+async def _annotated_video_response(job_id: str, *, download: bool = False) -> FileResponse:
+    storage_path = _get_annotated_video_storage_path(job_id)
+    filename = f"vision-{job_id}-annotated.mp4" if download else None
+
+    if storage_path.startswith("appwrite://"):
+        file_id = storage_path.removeprefix("appwrite://")
+        try:
+            file_bytes = await asyncio.to_thread(download_appwrite_video, file_id)
+        except Exception as error:
+            logger.exception("Could not retrieve annotated video %s from Appwrite", file_id)
+            raise HTTPException(status_code=502, detail="The annotated video could not be retrieved from cloud storage.") from error
+
+        with tempfile.NamedTemporaryFile(prefix="vision-annotated-response-", suffix=".mp4", delete=False) as handle:
+            temporary_path = Path(handle.name)
+            handle.write(file_bytes)
+        return FileResponse(
+            temporary_path,
+            media_type="video/mp4",
+            filename=filename,
+            background=BackgroundTask(temporary_path.unlink, missing_ok=True),
+        )
+
+    video_path = Path(storage_path)
     allowed_root = (DATA_DIR / "analysis").resolve()
     resolved_video = video_path.resolve()
     if allowed_root not in resolved_video.parents or not resolved_video.is_file():
         raise HTTPException(status_code=404, detail="Annotated video file is missing")
-    return resolved_video
+    return FileResponse(
+        resolved_video,
+        media_type="video/mp4",
+        filename=filename,
+    )
+
+
+def _render_saved_annotated_video(job_id: str) -> AnalysisJobRead:
+    """Render an annotated MP4 from persisted detections without rerunning detection."""
+    with get_connection() as connection:
+        job = connection.execute(
+            """SELECT jobs.id, jobs.video_id, jobs.status, jobs.summary_json,
+                      jobs.message, jobs.annotated_video_path, videos.storage_path
+               FROM analysis_jobs AS jobs
+               JOIN videos ON videos.id = jobs.video_id
+               WHERE jobs.id = ?""",
+            (job_id,),
+        ).fetchone()
+        if job is None:
+            raise HTTPException(status_code=404, detail="Analysis job not found")
+        if job["status"] not in {"completed", "partial"}:
+            raise HTTPException(status_code=409, detail="Wait for object detection to finish before rendering the annotated video")
+        if job["annotated_video_path"]:
+            current_path = str(job["annotated_video_path"])
+            if current_path.startswith("appwrite://"):
+                return _read_analysis_job(job_id)
+            if Path(current_path).is_file():
+                return _read_analysis_job(job_id)
+
+        rows = connection.execute(
+            """SELECT frame_number, tracking_id, class_id, class_name, confidence,
+                      x1, y1, x2, y2, frame_width, frame_height
+               FROM object_detections
+               WHERE job_id = ? AND tracking_id IS NOT NULL
+               ORDER BY tracking_id ASC, frame_number ASC""",
+            (job_id,),
+        ).fetchall()
+
+    if not rows:
+        raise HTTPException(status_code=422, detail="No tracked object observations are available to annotate")
+
+    track_history: dict[int, list[dict]] = {}
+    for row in rows:
+        tracking_id = int(row["tracking_id"])
+        frame_width = max(1, int(row["frame_width"]))
+        frame_height = max(1, int(row["frame_height"]))
+        track_history.setdefault(tracking_id, []).append({
+            "frame_number": int(row["frame_number"]),
+            "class_id": int(row["class_id"]),
+            "class_name": str(row["class_name"]),
+            "confidence": float(row["confidence"]),
+            "x1": float(row["x1"]) * frame_width,
+            "y1": float(row["y1"]) * frame_height,
+            "x2": float(row["x2"]) * frame_width,
+            "y2": float(row["y2"]) * frame_height,
+            "predicted": False,
+        })
+
+    renderable_tracks = filter_renderable_tracks(
+        track_history,
+        confidence_threshold=ANNOTATION_CONFIDENCE_THRESHOLD,
+        minimum_observations=MIN_TRACK_OBSERVATIONS,
+    )
+    if not renderable_tracks:
+        raise HTTPException(status_code=422, detail="The saved detections do not contain enough confirmed tracks to annotate")
+
+    use_appwrite_storage = appwrite_is_configured()
+    if use_appwrite_storage:
+        render_root = Path(tempfile.gettempdir()) / "vision-annotated"
+    else:
+        render_root = DATA_DIR / "analysis" / job_id
+    render_root.mkdir(parents=True, exist_ok=True)
+
+    with materialize_video(str(job["storage_path"])) as source_path:
+        minimum_free_bytes = int(source_path.stat().st_size * 1.25) + 8 * 1024 * 1024
+        free_bytes = shutil.disk_usage(render_root).free
+        if free_bytes < minimum_free_bytes:
+            raise HTTPException(
+                status_code=507,
+                detail=(
+                    "There is not enough free space in the temporary rendering workspace. "
+                    f"Available: {free_bytes // (1024 * 1024)} MB; "
+                    f"estimated required: {minimum_free_bytes // (1024 * 1024)} MB."
+                ),
+            )
+
+        output_path = render_root / f"vision-{job_id}-annotated.mp4"
+        try:
+            rendered_path, rendered_frames, note = render_annotated_video(
+                source_path,
+                output_path,
+                renderable_tracks,
+                confidence_threshold=ANNOTATION_CONFIDENCE_THRESHOLD,
+                minimum_observations=MIN_TRACK_OBSERVATIONS,
+                max_interpolation_gap_seconds=MAX_INTERPOLATION_GAP_SECONDS,
+            )
+
+            if use_appwrite_storage:
+                file_id = upload_media_asset(
+                    rendered_path,
+                    video_id=str(job["video_id"]),
+                    filename=f"vision-{job_id}-annotated.mp4",
+                    content_type="video/mp4",
+                    asset_type="annotated_video",
+                    created_at=_utc_now().isoformat(),
+                )
+                annotated_storage_path = f"appwrite://{file_id}"
+                rendered_path.unlink(missing_ok=True)
+            else:
+                annotated_storage_path = str(rendered_path)
+        except Exception:
+            output_path.unlink(missing_ok=True)
+            logger.exception("Could not regenerate annotated video for completed job %s", job_id)
+            raise
+
+    summary = json.loads(job["summary_json"]) if job["summary_json"] else {}
+    summary["annotated_video_frames"] = rendered_frames
+    summary["annotated_tracks"] = len(renderable_tracks)
+    summary["annotated_video_warning"] = None
+    summary["annotated_video_note"] = note
+    old_message = str(job["message"] or "Object detection completed.")
+    warning_start = old_message.find(" Annotated video was not generated:")
+    if warning_start >= 0:
+        old_message = old_message[:warning_start]
+    final_message = old_message.rstrip() + " The full annotated MP4 is ready for playback."
+
+    with get_connection() as connection:
+        connection.execute(
+            """UPDATE analysis_jobs
+               SET annotated_video_path = ?, summary_json = ?, message = ?
+               WHERE id = ?""",
+            (annotated_storage_path, json.dumps(summary), final_message, job_id),
+        )
+    return _read_analysis_job(job_id)
+
+
+@router.post("/jobs/{job_id}/annotated-video/render", response_model=AnalysisJobRead)
+async def render_saved_annotated_video(job_id: str) -> AnalysisJobRead:
+    """Create the annotated MP4 from saved detections without re-running object detection."""
+    return await asyncio.to_thread(_render_saved_annotated_video, job_id)
 
 
 @router.get("/jobs/{job_id}/annotated-video")
 async def get_annotated_video(job_id: str) -> FileResponse:
     """Stream the complete annotated MP4 for inline browser playback."""
-    return FileResponse(
-        _get_annotated_video_path(job_id),
-        media_type="video/mp4",
-    )
+    return await _annotated_video_response(job_id)
 
 
 @router.get("/jobs/{job_id}/annotated-video/download")
 async def download_annotated_video(job_id: str) -> FileResponse:
     """Download the complete annotated MP4."""
-    return FileResponse(
-        _get_annotated_video_path(job_id),
-        media_type="video/mp4",
-        filename=f"vision-{job_id}-annotated.mp4",
-    )
-
+    return await _annotated_video_response(job_id, download=True)
 
 MAX_OBJECT_REFERENCE_IMAGE_BYTES = 15 * 1024 * 1024
 OBJECT_SEARCH_MAX_ROWS = 12000
