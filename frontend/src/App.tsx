@@ -476,7 +476,33 @@ export default function App() {
           </> : <div className="identity-empty"><Fingerprint size={22}/><strong>No top-five match profiles yet</strong><span>Vision creates profiles only for the highest-ranked candidates that match your selected target.</span></div>}
         </section>}
 
-        <div className="bottom-grid match-activity-grid"><section className="panel timeline-panel"><div className="panel-heading"><div><div className="section-kicker">06 / EVENT ACTIVITY</div><h2>Object activity</h2></div><span className="muted-label">RECORDED SIGHTINGS</span></div>{analysis?.detections?.length ? <div className="detection-list">{analysis.detections.slice(0, 14).map((item, index) => <div className="detection-row" key={item.frame_number + '-' + index}><div><strong>{item.class_name.toUpperCase()} #{item.class_tracking_id ?? item.tracking_id ?? '—'}</strong><small>Seen at {formatTimestamp(item.timestamp_seconds)}</small></div></div>)}{analysis.detections.length > 14 && <small className="detection-footnote">Showing the first 14 object sightings.</small></div> : <div className="empty-state"><div className="empty-icon"><Activity size={22}/></div><strong>{analysis?.status === 'completed' || analysis?.status === 'partial' ? 'No objects detected' : 'No detections yet'}</strong><span>{analysis?.status === 'completed' || analysis?.status === 'partial' ? 'No clear objects were found in this video.' : 'Detected objects and their timestamps will appear here after a video is analysed.'}</span></div>}</section></div>
+        <div className="bottom-grid match-activity-grid">
+          <section className="panel timeline-panel">
+            <div className="panel-heading">
+              <div><div className="section-kicker">06 / EVENT ACTIVITY</div><h2>Object activity</h2></div>
+              <span className="muted-label">RECORDED SIGHTINGS</span>
+            </div>
+            {analysis?.detections?.length ? (
+              <div className="detection-list">
+                {analysis.detections.slice(0, 14).map((item, index) => (
+                  <div className="detection-row" key={item.frame_number + '-' + index}>
+                    <div>
+                      <strong>{item.class_name.toUpperCase()} #{item.class_tracking_id ?? item.tracking_id ?? '—'}</strong>
+                      <small>Seen at {formatTimestamp(item.timestamp_seconds)}</small>
+                    </div>
+                  </div>
+                ))}
+                {analysis.detections.length > 14 && <small className="detection-footnote">Showing the first 14 object sightings.</small>}
+              </div>
+            ) : (
+              <div className="empty-state">
+                <div className="empty-icon"><Activity size={22}/></div>
+                <strong>{analysis?.status === 'completed' || analysis?.status === 'partial' ? 'No objects detected' : 'No detections yet'}</strong>
+                <span>{analysis?.status === 'completed' || analysis?.status === 'partial' ? 'No clear objects were found in this video.' : 'Detected objects and their timestamps will appear here after a video is analysed.'}</span>
+              </div>
+            )}
+          </section>
+        </div>
         <footer><span>VISION <b>·</b> BY BLACK SPACE</span><span>APPEARANCE SEARCH WORKSPACE</span></footer>
         </> : <BehaviorAnalysisWorkspace/>}
       </div>
