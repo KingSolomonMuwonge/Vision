@@ -3,6 +3,7 @@ from __future__ import annotations
 
 import json
 import os
+import shutil
 import sqlite3
 from contextlib import contextmanager
 from datetime import UTC, datetime
@@ -252,3 +253,175 @@ def cleanup_stale_upload_sessions(max_age_hours: int = 24) -> list[str]:
                 [(upload_id,) for upload_id in upload_ids],
             )
     return upload_ids
+
+
+def _directory_size(path: Path) -> int:
+    """Return the size of regular files in a directory without following symlinks."""
+    total = 0
+    if not path.is_dir():
+        return 0
+    for root, directories, files in os.walk(path, followlinks=False):
+        directories[:] = [
+            name for name in directories
+            if not (Path(root) / name).is_symlink()
+        ]
+        for name in files:
+            candidate = Path(root) / name
+            try:
+                if candidate.is_file() and not candidate.is_symlink():
+                    total += candidate.stat().st_size
+            except OSError:
+                continue
+    return total
+
+
+def _is_within(path: Path, root: Path) -> bool:
+    try:
+        path.resolve().relative_to(root.resolve())
+        return True
+    except (OSError, ValueError):
+        return False
+
+
+def cleanup_legacy_local_videos(
+    video_ids: list[str],
+    upload_dir: Path | None = None,
+) -> dict:
+    """Delete explicitly selected legacy local uploads and their derived analysis files.
+
+    Appwrite-backed videos and active jobs are never removed by this routine. Local
+    paths must resolve beneath VISION_UPLOAD_DIR, and analysis artifacts must resolve
+    beneath DATA_DIR/analysis, so a bad database path cannot delete unrelated files.
+    """
+    requested_ids = list(dict.fromkeys(
+        str(video_id).strip() for video_id in video_ids if str(video_id).strip()
+    ))
+    if not requested_ids:
+        return {"deleted": [], "skipped": [], "bytes_freed": 0}
+
+    data_root = DATA_DIR.resolve()
+    configured_upload_root = upload_dir or Path(
+        os.getenv("VISION_UPLOAD_DIR", str(data_root / "uploads"))
+    )
+    upload_root = configured_upload_root.resolve()
+    analysis_root = (data_root / "analysis").resolve()
+    target_reference_root = (analysis_root / "target-references").resolve()
+    if not _is_within(upload_root, data_root) or upload_root == data_root:
+        raise ValueError("The configured upload directory is not inside the Vision data volume.")
+
+    deleted_rows: list[dict] = []
+    skipped: list[dict] = []
+    source_paths: list[Path] = []
+    job_directories: list[Path] = []
+    target_reference_paths: list[Path] = []
+
+    with get_connection() as connection:
+        for video_id in requested_ids:
+            video = connection.execute(
+                "SELECT id, storage_path, size_bytes FROM videos WHERE id = ?",
+                (video_id,),
+            ).fetchone()
+            if video is None:
+                skipped.append({"video_id": video_id, "reason": "video record not found"})
+                continue
+
+            storage_path = str(video["storage_path"] or "")
+            if storage_path.startswith("appwrite://"):
+                skipped.append({"video_id": video_id, "reason": "video is stored in Appwrite, not on the Railway volume"})
+                continue
+
+            source_path = Path(storage_path).resolve()
+            if not _is_within(source_path, upload_root) or source_path == upload_root:
+                skipped.append({"video_id": video_id, "reason": "source path is outside the configured local uploads directory"})
+                continue
+
+            jobs = connection.execute(
+                """SELECT id, status, summary_json
+                   FROM analysis_jobs WHERE video_id = ?""",
+                (video_id,),
+            ).fetchall()
+            active_jobs = [
+                str(job["id"])
+                for job in jobs
+                if str(job["status"]).casefold() in {"queued", "processing"}
+            ]
+            if active_jobs:
+                skipped.append({
+                    "video_id": video_id,
+                    "reason": "video has an active analysis job",
+                    "active_jobs": active_jobs,
+                })
+                continue
+
+            source_paths.append(source_path)
+            for job in jobs:
+                job_id = str(job["id"])
+                job_directory = (analysis_root / job_id).resolve()
+                if _is_within(job_directory, analysis_root) and job_directory != analysis_root:
+                    job_directories.append(job_directory)
+
+                try:
+                    summary = json.loads(job["summary_json"] or "{}")
+                    target_search = summary.get("target_search") or {}
+                    raw_reference = target_search.get("reference_path")
+                    if raw_reference:
+                        reference_path = Path(str(raw_reference)).resolve()
+                        if (
+                            _is_within(reference_path, target_reference_root)
+                            and reference_path != target_reference_root
+                        ):
+                            target_reference_paths.append(reference_path)
+                except (AttributeError, TypeError, ValueError, OSError):
+                    # Malformed historical summaries must not prevent a safe video cleanup.
+                    pass
+
+            connection.execute("DELETE FROM videos WHERE id = ?", (video_id,))
+            deleted_rows.append({
+                "video_id": video_id,
+                "filename_bytes": int(video["size_bytes"] or 0),
+                "analysis_jobs": len(jobs),
+            })
+
+    bytes_freed = 0
+    for source_path in source_paths:
+        try:
+            if source_path.is_file() and not source_path.is_symlink():
+                bytes_freed += source_path.stat().st_size
+                source_path.unlink(missing_ok=True)
+        except OSError:
+            continue
+
+    for job_directory in dict.fromkeys(job_directories):
+        bytes_freed += _directory_size(job_directory)
+        try:
+            shutil.rmtree(job_directory, ignore_errors=True)
+        except OSError:
+            continue
+
+    for reference_path in dict.fromkeys(target_reference_paths):
+        try:
+            if reference_path.is_file() and not reference_path.is_symlink():
+                bytes_freed += reference_path.stat().st_size
+                reference_path.unlink(missing_ok=True)
+        except OSError:
+            continue
+
+    # Truncate committed WAL pages after the cascading deletes. VACUUM is
+    # intentionally not automatic because it can require a second full copy
+    # of a large SQLite database while the volume is low on free space.
+    try:
+        with get_connection() as connection:
+            connection.execute("PRAGMA wal_checkpoint(TRUNCATE)")
+    except sqlite3.Error:
+        pass
+
+    return {
+        "deleted": deleted_rows,
+        "skipped": skipped,
+        "bytes_freed": bytes_freed,
+        "source_files_missing": [
+            video_id
+            for video_id in requested_ids
+            if video_id not in {item["video_id"] for item in deleted_rows}
+        ],
+    }
