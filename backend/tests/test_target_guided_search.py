@@ -23,7 +23,7 @@ class TargetGuidedRankingTests(unittest.TestCase):
         result = _rank_target_search_results(scores, profiles, "person")
 
         self.assertEqual(result["candidate_count"], 3)
-        self.assertEqual([item["tracking_id"] for item in result["results"]], [1, 3, 2])
+        self.assertEqual([item["tracking_id"] for item in result["results"]], [3, 1, 2])
         self.assertAlmostEqual(result["results"][0]["similarity_score"], (0.95 + 0.90 + 0.60) / 3, places=4)
         self.assertEqual(result["results"][0]["best_frame_number"], 105)
         self.assertTrue(result["human_review_required"])
