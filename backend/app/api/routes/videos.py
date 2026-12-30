@@ -36,13 +36,14 @@ from app.services.annotated_video import (
 )
 from app.services.database import DATA_DIR, cleanup_stale_upload_sessions, count_active_analysis_jobs, get_connection
 from app.services.reid_features import ReIdFeatureExtractor
+from app.services.appwrite_storage import MAX_FILE_BYTES as APPWRITE_MAX_FILE_BYTES, is_configured as appwrite_is_configured, upload_video as upload_video_to_appwrite, download_video as download_appwrite_video
 
 router = APIRouter(prefix="/videos", tags=["videos"])
 UPLOAD_DIR = Path(os.getenv("VISION_UPLOAD_DIR", "data/uploads"))
 UPLOAD_TEMP_DIR = Path(os.getenv("VISION_UPLOAD_TEMP_DIR", str(DATA_DIR / "upload_sessions")))
-MAX_UPLOAD_BYTES = int(os.getenv("VISION_MAX_UPLOAD_BYTES", str(500 * 1024 * 1024)))
+MAX_UPLOAD_BYTES = min(int(os.getenv("VISION_MAX_UPLOAD_BYTES", str(500 * 1024 * 1024))), APPWRITE_MAX_FILE_BYTES) if appwrite_is_configured() else int(os.getenv("VISION_MAX_UPLOAD_BYTES", str(500 * 1024 * 1024)))
 CHUNK_SIZE = max(256 * 1024, int(os.getenv("VISION_UPLOAD_CHUNK_BYTES", str(2 * 1024 * 1024))))
-UPLOAD_DISK_RESERVE_BYTES = max(32 * 1024 * 1024, int(os.getenv("VISION_UPLOAD_DISK_RESERVE_BYTES", str(128 * 1024 * 1024))))
+UPLOAD_DISK_RESERVE_BYTES = max(16 * 1024 * 1024, int(os.getenv("VISION_UPLOAD_DISK_RESERVE_BYTES", str(16 * 1024 * 1024))))
 ALLOWED_EXTENSIONS = {".mp4", ".mov", ".avi", ".webm"}
 MAX_RETURNED_DETECTIONS = 500
 DIRECT_UPLOAD_CHUNK_SIZE = 1024 * 1024
@@ -175,7 +176,9 @@ async def create_video_upload(payload: VideoUploadInit) -> VideoUploadSessionRea
     """Create a persistent upload session for Netlify-proxied chunked uploads."""
     filename, _ = _validate_filename(payload.filename)
     if payload.size_bytes > MAX_UPLOAD_BYTES:
-        raise HTTPException(status_code=413, detail="Video exceeds the upload size limit")
+        limit_mb = MAX_UPLOAD_BYTES // 1_000_000
+        detail = f"Video exceeds the current {limit_mb} MB storage limit." if appwrite_is_configured() else "Video exceeds the upload size limit"
+        raise HTTPException(status_code=413, detail=detail)
     if payload.size_bytes <= 0:
         raise HTTPException(status_code=400, detail="The uploaded video is empty")
 
@@ -375,6 +378,11 @@ def _finalize_upload(upload_id: str) -> VideoRead:
 
         temporary_destination.replace(destination)
         created_at = _utc_now().isoformat()
+        storage_path = str(destination)
+        if appwrite_is_configured():
+            file_id = upload_video_to_appwrite(destination, video_id=video_id, filename=filename, content_type=session["content_type"], size_bytes=written_total, created_at=created_at)
+            storage_path = f"appwrite://{file_id}"
+            destination.unlink(missing_ok=True)
         with get_connection() as connection:
             connection.execute(
                 """INSERT INTO videos
@@ -383,7 +391,7 @@ def _finalize_upload(upload_id: str) -> VideoRead:
                 (
                     video_id,
                     filename,
-                    str(destination),
+                    storage_path,
                     session["content_type"],
                     written_total,
                     created_at,
@@ -447,15 +455,22 @@ async def upload_video(file: UploadFile = File(...)) -> VideoRead:
 
         if total_bytes == 0:
             raise HTTPException(status_code=400, detail="The uploaded video is empty")
+        if appwrite_is_configured() and total_bytes > APPWRITE_MAX_FILE_BYTES:
+            raise HTTPException(status_code=413, detail=f"Videos must be {APPWRITE_MAX_FILE_BYTES // 1_000_000} MB or smaller while using Appwrite storage.")
 
         created_at = _utc_now().isoformat()
         content_type = file.content_type or "application/octet-stream"
+        storage_path = str(destination)
+        if appwrite_is_configured():
+            file_id = upload_video_to_appwrite(destination, video_id=video_id, filename=original_name, content_type=content_type, size_bytes=total_bytes, created_at=created_at)
+            storage_path = f"appwrite://{file_id}"
+            destination.unlink(missing_ok=True)
         with get_connection() as connection:
             connection.execute(
                 """INSERT INTO videos
                    (id, filename, storage_path, content_type, size_bytes, created_at)
                    VALUES (?, ?, ?, ?, ?, ?)""",
-                (video_id, original_name, str(destination), content_type, total_bytes, created_at),
+                (video_id, original_name, storage_path, content_type, total_bytes, created_at),
             )
         return VideoRead(
             id=video_id,
@@ -670,7 +685,17 @@ def _search_object_in_analysis(job_id: str, image_bytes: bytes, object_type: str
                 LIMIT ?""",
             (job_id, *class_names, OBJECT_SEARCH_MAX_ROWS),
         ).fetchall()
-        video_path = Path(job["storage_path"])
+        stored_path = str(job["storage_path"])
+        video_path = Path(stored_path)
+        temporary_source = None
+        if stored_path.startswith("appwrite://"):
+            import tempfile
+            suffix = Path(str(job_id) + ".mp4").suffix
+            handle = tempfile.NamedTemporaryFile(prefix="vision-search-", suffix=suffix, delete=False)
+            temporary_source = Path(handle.name)
+            handle.close()
+            temporary_source.write_bytes(download_appwrite_video(stored_path.removeprefix("appwrite://")))
+            video_path = temporary_source
 
     if not video_path.is_file():
         raise HTTPException(status_code=404, detail="The source video is no longer available.")
@@ -785,6 +810,8 @@ def _search_object_in_analysis(job_id: str, image_bytes: bytes, object_type: str
                 candidate["best_frame_number"] = frame_number
     finally:
         capture.release()
+        if temporary_source is not None:
+            temporary_source.unlink(missing_ok=True)
 
     results = []
     for tracking_id, candidate in candidate_scores.items():

@@ -25,6 +25,7 @@ from app.services.annotated_video import (
     render_annotated_video,
 )
 from app.services.database import DATA_DIR, get_connection
+from app.services.appwrite_storage import materialize_video
 from app.services.object_detection import detect_objects
 from app.services.object_tracking import ByteTrack, LOW_SCORE_THRESHOLD
 from app.services.object_identity import (
@@ -110,7 +111,11 @@ def _run_job(job_id: str) -> None:
 
     if video is None:
         raise FileNotFoundError("The source video record no longer exists.")
-    video_path = Path(video["storage_path"])
+    with materialize_video(str(video["storage_path"])) as video_path:
+        _run_job_with_video(job_id, video_path)
+
+
+def _run_job_with_video(job_id: str, video_path: Path) -> None:
     if not video_path.is_file():
         raise FileNotFoundError("The uploaded video file is missing from persistent storage.")
 
