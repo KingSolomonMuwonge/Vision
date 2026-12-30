@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from 'react'
-import { Activity, AlertTriangle, ArrowUpRight, Bell, CheckCircle2, ChevronDown, Clock3, Expand, FileVideo, Fingerprint, Menu, Moon, Palette, Play, Scan, ScanSearch, Shield, ShieldAlert, Sun, UploadCloud, Video, Waves, X } from 'lucide-react'
+import { Activity, AlertTriangle, ArrowUpRight, Bell, CheckCircle2, ChevronDown, Clock3, Expand, FileVideo, Fingerprint, Menu, Moon, Palette, Play, Scan, ScanSearch, Shield, ShieldAlert, Sun, UploadCloud, Waves, X } from 'lucide-react'
 import BehaviorAnalysisWorkspace from './BehaviorAnalysis'
 
 type Phase = 'idle' | 'ready' | 'processing' | 'complete'
@@ -7,7 +7,7 @@ type Theme = 'light' | 'dark' | 'lavender' | 'ocean'
 
 type DetectionItem = { frame_number: number; timestamp_seconds: number; tracking_id?: number | null; class_tracking_id?: number | null; class_id: number; class_name: string; confidence: number; x1: number; y1: number; x2: number; y2: number }
 type IdentityPathPoint = { frame_number: number; timestamp_seconds: number; x: number; y: number; box_width: number; box_height: number }
-type ObjectSearchResult = { tracking_id: number; object_id: string; class_name: string; class_tracking_id: number; identity_status: 'verified' | 'provisional'; similarity_score: number; best_timestamp_seconds: number; best_frame_number: number; sample_count: number; thumbnail_url?: string | null }
+type ObjectSearchResult = { tracking_id: number; object_id: string; class_name: string; class_tracking_id: number; identity_status: 'verified' | 'provisional'; similarity_score: number; best_timestamp_seconds: number; best_frame_number: number; sample_count: number; thumbnail_url?: string | null; match_clip_url?: string | null; clip_duration_seconds?: number; clip_start_seconds?: number; clip_end_seconds?: number; clip_warning?: string }
 type ObjectIdentity = { tracking_id: number; object_id: string; tracklet_count: number; tracklet_ids: number[]; identity_confidence: number; identity_method: string; identity_status?: 'verified' | 'provisional'; class_id: number; class_name: string; class_tracking_id: number; first_seen_seconds: number; last_seen_seconds: number; first_seen_frame: number; last_seen_frame: number; observation_count: number; average_confidence: number; dominant_color: string; color_consistency: number; shape_description: string; aspect_ratio: number; relative_size_percent: number; relative_size_label: string; visual_summary: string; vehicle_make?: string | null; vehicle_model?: string | null; vehicle_make_confidence?: number; vehicle_model_confidence?: number; vehicle_make_consistency?: number; vehicle_model_consistency?: number; vehicle_recognition_model?: string | null; sample_frame_number: number; thumbnail_url?: string | null; path: IdentityPathPoint[]; identification_scope: string; limitations: string[] }
 const formatTimestamp = (seconds: number) => Math.floor(seconds / 60) + ':' + String(Math.floor(seconds % 60)).padStart(2, '0')
 type AnalysisJob = {
@@ -44,6 +44,7 @@ export default function App() {
   const [activeJobId, setActiveJobId] = useState<string | null>(null)
   const [dragging, setDragging] = useState(false)
   const [previewOpen, setPreviewOpen] = useState(false)
+  const [activeMatchClip, setActiveMatchClip] = useState<ObjectSearchResult | null>(null)
   const [selectedIdentityTrackingId, setSelectedIdentityTrackingId] = useState<number | null>(null)
   const [referenceImage, setReferenceImage] = useState<File | null>(null)
   const [objectType, setObjectType] = useState<'person' | 'vehicle'>('person')
@@ -53,7 +54,6 @@ export default function App() {
   const inputRef = useRef<HTMLInputElement>(null)
   const referenceImageInputRef = useRef<HTMLInputElement>(null)
   const videoRef = useRef<HTMLVideoElement>(null)
-  const annotatedVideoRef = useRef<HTMLVideoElement>(null)
   const activeJobIdRef = useRef<string | null>(null)
   const pollRunRef = useRef(0)
   const pollAbortRef = useRef<AbortController | null>(null)
@@ -101,6 +101,20 @@ export default function App() {
     }
   }, [previewOpen])
 
+  useEffect(() => {
+    if (!activeMatchClip) return
+    const handleKeyDown = (event: KeyboardEvent) => {
+      if (event.key === 'Escape') setActiveMatchClip(null)
+    }
+    const previousOverflow = document.body.style.overflow
+    document.body.style.overflow = 'hidden'
+    window.addEventListener('keydown', handleKeyDown)
+    return () => {
+      document.body.style.overflow = previousOverflow
+      window.removeEventListener('keydown', handleKeyDown)
+    }
+  }, [activeMatchClip])
+
   const clearActiveJob = () => {
     activeJobIdRef.current = null
     setActiveJobId(null)
@@ -119,6 +133,7 @@ export default function App() {
     if (picked.size > 15 * 1024 * 1024) { alert('The reference image must be 15 MB or smaller.'); return }
     setReferenceImage(picked)
     setObjectSearchResults([])
+    setActiveMatchClip(null)
     setObjectSearchError('')
   }
 
@@ -217,39 +232,6 @@ export default function App() {
       }
       const delay = consecutiveErrors ? Math.min(1000 * Math.pow(2, consecutiveErrors - 1), 10000) : 1200
       await new Promise(resolve => window.setTimeout(resolve, delay))
-    }
-  }
-
-  const renderAnnotatedVideo = async () => {
-    if (!analysis || !['completed', 'partial'].includes(analysis.status) || analysis.annotated_video_url || phase === 'processing') return
-    stopPolling()
-    const controller = new AbortController()
-    uploadAbortRef.current = controller
-    setPhase('processing')
-    setProgress(90)
-    setApiError('')
-    setApiMessage('Rendering the annotated video from your saved detections...')
-    try {
-      const response = await fetch(
-        API_BASE + '/api/v1/videos/jobs/' + encodeURIComponent(analysis.id) + '/annotated-video/render',
-        { method: 'POST', signal: controller.signal }
-      )
-      if (!response.ok) {
-        const detail = await response.json().catch(() => ({}))
-        throw new Error(detail.detail || 'Could not generate the annotated video.')
-      }
-      const updated = await response.json() as AnalysisJob
-      setAnalysis(updated)
-      setProgress(100)
-      setApiMessage(updated.message || 'The annotated video is ready for playback.')
-      setPhase('complete')
-    } catch (error) {
-      if (!controller.signal.aborted) {
-        setApiError(error instanceof Error ? error.message : 'Could not generate the annotated video.')
-        setPhase('complete')
-      }
-    } finally {
-      if (uploadAbortRef.current === controller) uploadAbortRef.current = null
     }
   }
 
@@ -450,11 +432,11 @@ export default function App() {
           {objectSearchError && <div className="completion-note error-note"><AlertTriangle size={16}/>{objectSearchError}</div>}
           {!objectSearchLoading && !objectSearchError && !objectSearchResults.length && <div className="ready-hint"><Clock3 size={15}/> No matching appearances have been returned yet. Check the target reference and run the search again.</div>}
           {objectSearchResults.length > 0 && <div className="object-search-results">
-            <div className="object-search-results-heading"><strong>Top {objectSearchResults.length} matches</strong><span>Ranked by visual similarity</span></div>
+            <div className="object-search-results-heading"><strong>Top {objectSearchResults.length} matches</strong><span>Ranked by visual similarity · select a card to play its annotated clip</span></div>
             <div className="object-search-results-grid">{objectSearchResults.map((match, index) => {
               const matchedProfile = identityProfiles.find(profile => profile.tracking_id === match.tracking_id)
               const thumbnail = matchedProfile?.thumbnail_url || match.thumbnail_url
-              return <button type="button" className="object-search-result" key={match.tracking_id} onClick={() => { setSelectedIdentityTrackingId(match.tracking_id); const player = videoRef.current; if (player) { player.currentTime = match.best_timestamp_seconds; void player.play().catch(() => undefined) } }}>
+              return <button type="button" className="object-search-result" key={match.tracking_id} onClick={() => { setSelectedIdentityTrackingId(match.tracking_id); setActiveMatchClip(match) }}>
                 <div className="object-search-result-visual">
                   {thumbnail ? <img src={thumbnail} alt={match.object_id + ' matched appearance'}/> : <div className="identity-placeholder"><Fingerprint size={23}/><span>NO IMAGE</span></div>}
                   <span className="object-match-rank">#{index + 1}</span>
@@ -472,7 +454,7 @@ export default function App() {
         {(analysis?.status === 'completed' || analysis?.status === 'partial') && <section className="panel identity-panel">
           <div className="panel-heading"><div><div className="section-kicker">05 / MATCH PROFILES</div><h2>Top five match profiles</h2></div><span className="identity-count">{identityProfiles.length} of 5 matches</span></div>
           {identityProfiles.length ? <>
-            <div className="identity-grid">{identityProfiles.map(profile => <button type="button" key={profile.tracking_id} className={selectedIdentity?.tracking_id === profile.tracking_id ? 'identity-card selected' : 'identity-card'} onClick={() => setSelectedIdentityTrackingId(profile.tracking_id)}>
+            <div className="identity-grid">{identityProfiles.map(profile => <button type="button" key={profile.tracking_id} className={selectedIdentity?.tracking_id === profile.tracking_id ? 'identity-card selected' : 'identity-card'} onClick={() => { setSelectedIdentityTrackingId(profile.tracking_id); const matchClip = objectSearchResults.find(result => result.tracking_id === profile.tracking_id); if (matchClip) setActiveMatchClip(matchClip) }}>
               {profile.thumbnail_url ? <img src={profile.thumbnail_url} alt={profile.class_name + ' ' + profile.class_tracking_id + ' best observed frame'}/> : <div className="identity-placeholder"><Fingerprint size={25}/><span>NO CLEAR CROP</span></div>}
               <div className="identity-card-copy"><strong>{profile.class_name.toUpperCase()} #{profile.class_tracking_id}</strong><span>{profile.dominant_color === 'unclear' ? 'Color unclear' : profile.dominant_color} · {profile.relative_size_label}</span><small>First seen {formatTimestamp(profile.first_seen_seconds)}</small><small className={profile.identity_status === 'provisional' ? 'identity-status provisional' : 'identity-status'}>{profile.identity_status === 'provisional' ? 'POSSIBLE PROFILE' : 'CONFIRMED PROFILE'}</small></div>
               <ArrowUpRight size={15} className="identity-open-icon"/>
@@ -494,7 +476,7 @@ export default function App() {
           </> : <div className="identity-empty"><Fingerprint size={22}/><strong>No top-five match profiles yet</strong><span>Vision creates profiles only for the highest-ranked candidates that match your selected target.</span></div>}
         </section>}
 
-        <div className="bottom-grid"><section className="panel timeline-panel"><div className="panel-heading"><div><div className="section-kicker">06 / EVENT ACTIVITY</div><h2>Object activity</h2></div><span className="muted-label">RECORDED SIGHTINGS</span></div>{analysis?.detections?.length ? <div className="detection-list">{analysis.detections.slice(0, 14).map((item, index) => <div className="detection-row" key={item.frame_number + '-' + index}><div><strong>{item.class_name.toUpperCase()} #{item.class_tracking_id ?? item.tracking_id ?? '—'}</strong><small>Seen at {formatTimestamp(item.timestamp_seconds)}</small></div></div>)}{analysis.detections.length > 14 && <small className="detection-footnote">Showing the first 14 object sightings.</small>}</div> : <div className="empty-state"><div className="empty-icon"><Activity size={22}/></div><strong>{analysis?.status === 'completed' || analysis?.status === 'partial' ? 'No objects detected' : 'No detections yet'}</strong><span>{analysis?.status === 'completed' || analysis?.status === 'partial' ? 'No clear objects were found in this video.' : 'Detected objects and their timestamps will appear here after a video is analysed.'}</span></div>}</section><section className="panel report-panel"><div className="panel-heading"><div><div className="section-kicker">05 / VIDEO OUTPUT</div><h2>Annotated video</h2></div><Shield size={18} className="report-shield"/></div><div className={`report-empty ${analysis?.annotated_video_url ? 'has-annotated-video' : ''}`}>{analysis?.annotated_video_url ? <div className="annotated-video-block"><video ref={annotatedVideoRef} className="annotated-video-player" src={analysis.annotated_video_url} controls playsInline preload="metadata"/><div className="annotated-video-toolbar"><span><Video size={13}/> COMPLETE CLIP · TRACKED OBJECTS</span><button type="button" onClick={() => { const player = annotatedVideoRef.current; if (player?.requestFullscreen) void player.requestFullscreen().catch(() => undefined) }}><Expand size={13}/> Full screen</button><a href={analysis.annotated_video_download_url || analysis.annotated_video_url} download><ArrowUpRight size={13}/> Download MP4</a></div></div> : analysis?.preview_url ? <button type="button" className="detection-preview-trigger" onClick={() => setPreviewOpen(true)} aria-label="View annotated detection frame full screen"><img className="detection-preview" src={analysis.preview_url} alt="Annotated object-detection frame"/><span><Expand size={13}/> View full screen</span></button> : <div className="report-orbit"><ShieldAlert size={25}/></div>}<strong>{analysis?.annotated_video_url ? 'Full annotated video' : analysis?.preview_url ? 'Annotated detection frame' : 'Annotated video not ready'}</strong><p>{analysis?.annotated_video_url ? 'Watch detected objects and their tracking boxes as they move through the video.' : 'The annotated video will appear here after analysis.'}</p>{analysis?.summary?.annotated_video_warning && <p className="detection-footnote">Annotated video unavailable: {analysis.summary.annotated_video_warning}</p>}{!analysis?.annotated_video_url && analysis && ['completed', 'partial'].includes(analysis.status) && <button type="button" className="analyze-button" disabled={phase === 'processing'} onClick={renderAnnotatedVideo}><Video size={16}/>{phase === 'processing' ? 'Rendering annotated video...' : 'Generate annotated video'}<ArrowUpRight size={16}/></button>}{analysis?.summary?.annotated_video_note && <p className="detection-footnote">{analysis.summary.annotated_video_note}</p>}{analysis?.summary?.warning && <p className="detection-footnote">{analysis.summary.warning}</p>}{classCounts.slice(0, 6).map(([name, count]) => <span className="class-count" key={name}>{name}: {count}</span>)}<span>Review important matches before drawing conclusions.</span></div></section></div>
+        <div className="bottom-grid match-activity-grid"><section className="panel timeline-panel"><div className="panel-heading"><div><div className="section-kicker">06 / EVENT ACTIVITY</div><h2>Object activity</h2></div><span className="muted-label">RECORDED SIGHTINGS</span></div>{analysis?.detections?.length ? <div className="detection-list">{analysis.detections.slice(0, 14).map((item, index) => <div className="detection-row" key={item.frame_number + '-' + index}><div><strong>{item.class_name.toUpperCase()} #{item.class_tracking_id ?? item.tracking_id ?? '—'}</strong><small>Seen at {formatTimestamp(item.timestamp_seconds)}</small></div></div>)}{analysis.detections.length > 14 && <small className="detection-footnote">Showing the first 14 object sightings.</small></div> : <div className="empty-state"><div className="empty-icon"><Activity size={22}/></div><strong>{analysis?.status === 'completed' || analysis?.status === 'partial' ? 'No objects detected' : 'No detections yet'}</strong><span>{analysis?.status === 'completed' || analysis?.status === 'partial' ? 'No clear objects were found in this video.' : 'Detected objects and their timestamps will appear here after a video is analysed.'}</span></div>}</section></div>
         <footer><span>VISION <b>·</b> BY BLACK SPACE</span><span>APPEARANCE SEARCH WORKSPACE</span></footer>
         </> : <BehaviorAnalysisWorkspace/>}
       </div>
@@ -504,6 +486,20 @@ export default function App() {
         <button type="button" className="image-lightbox-close" onClick={() => setPreviewOpen(false)} aria-label="Close full-screen image"><X size={20}/></button>
         <img src={analysis.preview_url} alt="Annotated object-detection frame enlarged"/>
         <div className="image-lightbox-caption"><strong>Annotated detection frame</strong><span>Click outside the image or press Escape to close.</span></div>
+      </div>
+    </div>}
+    {activeMatchClip && <div className="match-video-lightbox" role="dialog" aria-modal="true" aria-label="Annotated appearance match clip" onClick={() => setActiveMatchClip(null)}>
+      <div className="match-video-modal" onClick={event => event.stopPropagation()}>
+        <button type="button" className="match-video-close" onClick={() => setActiveMatchClip(null)} aria-label="Close match video"><X size={20}/></button>
+        <div className="match-video-heading">
+          <span>RANKED MATCH #{Math.max(1, objectSearchResults.findIndex(item => item.tracking_id === activeMatchClip.tracking_id) + 1)} · {Math.round(activeMatchClip.similarity_score * 100)}% VISUAL SIMILARITY</span>
+          <h3>{activeMatchClip.class_name.toUpperCase()} #{activeMatchClip.class_tracking_id}</h3>
+          <p>{activeMatchClip.object_id} · Strongest appearance at {formatTimestamp(activeMatchClip.best_timestamp_seconds)}</p>
+        </div>
+        {activeMatchClip.match_clip_url
+          ? <video className="match-video-player" src={activeMatchClip.match_clip_url} controls autoPlay playsInline preload="metadata"/>
+          : <div className="match-video-unavailable"><Video size={24}/><strong>Annotated clip unavailable</strong><span>{activeMatchClip.clip_warning || 'Vision could not create a playback clip for this match.'}</span></div>}
+        <div className="match-video-footer"><span>Only this ranked match is highlighted in the clip.</span>{activeMatchClip.clip_duration_seconds ? <span>{activeMatchClip.clip_duration_seconds.toFixed(1)} seconds</span> : null}</div>
       </div>
     </div>}
   </div>
