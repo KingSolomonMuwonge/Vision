@@ -692,6 +692,250 @@ async def get_latest_analysis_job() -> AnalysisJobRead:
     return _read_analysis_job(str(row["id"]))
 
 
+@router.get("/jobs/{job_id}/behavior-analysis")
+async def get_behavior_analysis(job_id: str) -> dict:
+    """Derive explainable movement and scene-activity observations from saved tracks."""
+    with get_connection() as connection:
+        job = connection.execute(
+            """SELECT id, status, processed_frames, duration_seconds, summary_json
+               FROM analysis_jobs WHERE id = ?""",
+            (job_id,),
+        ).fetchone()
+        if job is None:
+            raise HTTPException(status_code=404, detail="Analysis job not found")
+        if job["status"] not in {"completed", "partial"}:
+            raise HTTPException(status_code=409, detail="Behavior analysis is available after object detection finishes")
+        rows = connection.execute(
+            """SELECT frame_number, timestamp_seconds, tracking_id, class_name,
+                      confidence, x1, y1, x2, y2
+               FROM object_detections
+               WHERE job_id = ? AND tracking_id IS NOT NULL
+               ORDER BY frame_number ASC, tracking_id ASC""",
+            (job_id,),
+        ).fetchall()
+
+    if not rows:
+        return {
+            "job_id": job_id,
+            "status": job["status"],
+            "summary": {
+                "people_observed": 0,
+                "vehicles_observed": 0,
+                "other_objects_observed": 0,
+                "maximum_people_visible": 0,
+                "events_detected": 0,
+            },
+            "events": [],
+            "activity_timeline": [],
+            "tracks": [],
+            "method": "Object-presence and tracked-movement analysis",
+            "limitations": [
+                "No tracked observations were available for behavior analysis.",
+                "This report does not infer intent, emotion, identity, or unobserved actions.",
+            ],
+        }
+
+    tracks: dict[int, dict] = {}
+    frames: dict[int, dict] = {}
+    for row in rows:
+        tracking_id = int(row["tracking_id"])
+        class_name = str(row["class_name"]).casefold()
+        timestamp = float(row["timestamp_seconds"])
+        x1, y1, x2, y2 = (float(row[key]) for key in ("x1", "y1", "x2", "y2"))
+        center_x = (x1 + x2) / 2.0
+        center_y = (y1 + y2) / 2.0
+        track = tracks.setdefault(
+            tracking_id,
+            {"tracking_id": tracking_id, "class_name": class_name, "points": [], "confidence_sum": 0.0},
+        )
+        track["points"].append({
+            "time": timestamp,
+            "x": center_x,
+            "y": center_y,
+            "confidence": float(row["confidence"]),
+        })
+        track["confidence_sum"] += float(row["confidence"])
+
+        frame = frames.setdefault(
+            int(row["frame_number"]),
+            {"time": timestamp, "people": set(), "vehicles": set(), "objects": set()},
+        )
+        frame["objects"].add(tracking_id)
+        if class_name == "person":
+            frame["people"].add(tracking_id)
+        elif class_name in {"car", "bus", "truck", "motorcycle", "bicycle"}:
+            frame["vehicles"].add(tracking_id)
+
+    events: list[dict] = []
+    track_summaries: list[dict] = []
+    movement_count = 0
+    prolonged_count = 0
+
+    for tracking_id, track in tracks.items():
+        points = sorted(track["points"], key=lambda item: item["time"])
+        first, last = points[0], points[-1]
+        duration = max(0.0, last["time"] - first["time"])
+        path_distance = sum(
+            ((right["x"] - left["x"]) ** 2 + (right["y"] - left["y"]) ** 2) ** 0.5
+            for left, right in zip(points, points[1:])
+        )
+        mean_x = sum(item["x"] for item in points) / len(points)
+        mean_y = sum(item["y"] for item in points) / len(points)
+        spread = max(
+            (((item["x"] - mean_x) ** 2 + (item["y"] - mean_y) ** 2) ** 0.5)
+            for item in points
+        )
+        dx, dy = last["x"] - first["x"], last["y"] - first["y"]
+        if abs(dx) >= abs(dy):
+            direction = "right" if dx > 0 else "left" if dx < 0 else "little net horizontal change"
+        else:
+            direction = "down" if dy > 0 else "up"
+
+        track_summaries.append({
+            "tracking_id": tracking_id,
+            "class_name": track["class_name"],
+            "first_seen_seconds": round(first["time"], 2),
+            "last_seen_seconds": round(last["time"], 2),
+            "visible_duration_seconds": round(duration, 2),
+            "observations": len(points),
+            "average_detection_confidence": round(track["confidence_sum"] / len(points), 3),
+            "path_distance_frame_widths": round(path_distance, 3),
+            "movement_direction": direction,
+        })
+
+        if duration >= 0.75 and path_distance >= 0.045:
+            movement_count += 1
+            events.append({
+                "id": f"movement-{tracking_id}",
+                "category": "movement",
+                "title": f"{track['class_name'].capitalize()} moved through the camera view",
+                "description": f"Track #{tracking_id} showed visible movement, with a net direction toward {direction}.",
+                "time_seconds": round(first["time"], 2),
+                "end_seconds": round(last["time"], 2),
+                "tracking_id": tracking_id,
+                "class_name": track["class_name"],
+                "observation_count": len(points),
+            })
+
+        if track["class_name"] == "person" and duration >= 8.0 and spread <= 0.025:
+            prolonged_count += 1
+            events.append({
+                "id": f"presence-{tracking_id}",
+                "category": "extended_presence",
+                "title": "Person remained in a similar area",
+                "description": f"Person track #{tracking_id} stayed within a small area of the frame for about {round(duration)} seconds. This is a presence observation, not an assessment of intent.",
+                "time_seconds": round(first["time"], 2),
+                "end_seconds": round(last["time"], 2),
+                "tracking_id": tracking_id,
+                "class_name": "person",
+                "observation_count": len(points),
+            })
+
+        if track["class_name"] == "person":
+            if min(first["x"], first["y"], 1.0 - first["x"], 1.0 - first["y"]) <= 0.055:
+                events.append({
+                    "id": f"possible-entry-{tracking_id}",
+                    "category": "possible_entry",
+                    "title": "Person first appeared near the frame boundary",
+                    "description": f"Person track #{tracking_id} began near the edge of the camera view; this may indicate entry into the visible area.",
+                    "time_seconds": round(first["time"], 2),
+                    "end_seconds": round(first["time"], 2),
+                    "tracking_id": tracking_id,
+                    "class_name": "person",
+                    "observation_count": 1,
+                })
+            if min(last["x"], last["y"], 1.0 - last["x"], 1.0 - last["y"]) <= 0.055:
+                events.append({
+                    "id": f"possible-exit-{tracking_id}",
+                    "category": "possible_exit",
+                    "title": "Person last appeared near the frame boundary",
+                    "description": f"Person track #{tracking_id} ended near the edge of the camera view; this may indicate leaving the visible area.",
+                    "time_seconds": round(last["time"], 2),
+                    "end_seconds": round(last["time"], 2),
+                    "tracking_id": tracking_id,
+                    "class_name": "person",
+                    "observation_count": 1,
+                })
+
+    ordered_frames = sorted(frames.values(), key=lambda item: item["time"])
+    maximum_people = max((len(frame["people"]) for frame in ordered_frames), default=0)
+    crowd_threshold = 4
+    crowd_group: list[dict] = []
+
+    def add_crowd_event(group: list[dict]) -> None:
+        if not group:
+            return
+        start_time, end_time = group[0]["time"], group[-1]["time"]
+        peak = max(len(frame["people"]) for frame in group)
+        if peak >= crowd_threshold and end_time - start_time >= 1.0:
+            events.append({
+                "id": f"group-presence-{round(start_time * 1000)}",
+                "category": "group_presence",
+                "title": "Several people were visible together",
+                "description": f"At least {crowd_threshold} people were visible in the same sampled frames; the highest observed count was {peak}. This describes co-presence, not a conclusion about crowd behaviour.",
+                "time_seconds": round(start_time, 2),
+                "end_seconds": round(end_time, 2),
+                "tracking_id": None,
+                "class_name": "person",
+                "observation_count": len(group),
+            })
+
+    for frame in ordered_frames:
+        if len(frame["people"]) >= crowd_threshold:
+            if crowd_group and frame["time"] - crowd_group[-1]["time"] > 1.0:
+                add_crowd_event(crowd_group)
+                crowd_group = []
+            crowd_group.append(frame)
+        else:
+            add_crowd_event(crowd_group)
+            crowd_group = []
+    add_crowd_event(crowd_group)
+
+    timeline_bins: dict[int, dict] = {}
+    for frame in ordered_frames:
+        second = int(frame["time"])
+        bucket = timeline_bins.setdefault(
+            second,
+            {"time_seconds": second, "people_visible": 0, "vehicles_visible": 0, "objects_visible": 0},
+        )
+        bucket["people_visible"] = max(bucket["people_visible"], len(frame["people"]))
+        bucket["vehicles_visible"] = max(bucket["vehicles_visible"], len(frame["vehicles"]))
+        bucket["objects_visible"] = max(bucket["objects_visible"], len(frame["objects"]))
+
+    events.sort(key=lambda item: (item["time_seconds"], item["category"], item["id"]))
+    people_ids = {key for key, value in tracks.items() if value["class_name"] == "person"}
+    vehicle_ids = {
+        key for key, value in tracks.items()
+        if value["class_name"] in {"car", "bus", "truck", "motorcycle", "bicycle"}
+    }
+    other_ids = set(tracks) - people_ids - vehicle_ids
+
+    return {
+        "job_id": job_id,
+        "status": job["status"],
+        "summary": {
+            "people_observed": len(people_ids),
+            "vehicles_observed": len(vehicle_ids),
+            "other_objects_observed": len(other_ids),
+            "maximum_people_visible": maximum_people,
+            "movement_tracks": movement_count,
+            "extended_presence_tracks": prolonged_count,
+            "events_detected": len(events),
+            "analysed_frames": int(job["processed_frames"] or 0),
+            "duration_seconds": float(job["duration_seconds"] or 0.0),
+        },
+        "events": events[:100],
+        "activity_timeline": list(timeline_bins.values()),
+        "tracks": sorted(track_summaries, key=lambda item: (item["class_name"], item["first_seen_seconds"])),
+        "method": "Tracked object presence, movement paths, frame-boundary appearances and co-presence patterns",
+        "limitations": [
+            "The current models measure visible objects and their movement. They do not yet recognise actions such as fighting, falling, running, theft, or intent.",
+            "Possible entry and exit observations are inferred from the first or last detection near a frame edge; camera placement and missed detections can affect them.",
+            "All reported events are observations for human review, not proof of identity or wrongdoing.",
+        ],
+    }
+
+
 @router.get("/jobs/{job_id}", response_model=AnalysisJobRead)
 async def get_analysis_job(job_id: str) -> AnalysisJobRead:
     """Read progress and object detections for an analysis job."""
